@@ -565,7 +565,8 @@ describe('LAN next to the VPN (0.5.0)', () => {
       it(`${proxyMode}/${routingMode}: LAN on — the daemon (by full path) and the LAN go direct first`, () => {
         const cfg = singbox({ proxyMode, routingMode }, { serverIps: SERVER_IPS, lan: LAN })
         const rules = cfg.route.rules
-        const at = proxyMode === 'tun' ? 1 : 0 // after the xray loop guard
+        // TUN: after the xray loop guard and the daemon's own DNS (hijacked, see below)
+        const at = proxyMode === 'tun' ? 2 : 0
         expect(rules.slice(at, at + 2)).toEqual(LAN_HEAD)
         // before sniff, hijack-dns and the routing-mode switch («Весь трафик» too)
         const sniff = rules.findIndex((r) => r.action === 'sniff')
@@ -584,11 +585,38 @@ describe('LAN next to the VPN (0.5.0)', () => {
         if (proxyMode === 'tun') {
           const ex = (cfg.inbounds[0] as Tun).route_exclude_address ?? []
           expect(ex).toContain('100.64.0.0/10')
-          expect(ex).toContain('fd7a:115c:a1e0::/48')
+          // IPv6: not excluded — the TUN keeps ::/0 (its DNS stays visible, see lanRules)
+          expect(ex).not.toContain('fd7a:115c:a1e0::/48')
         }
       })
     }
   }
+
+  it('TUN: the daemon’s DNS (port 53) is hijacked BEFORE its «direct» rule', () => {
+    // «direct» would send it to 172.19.0.2 — the TUN's DNS address, nothing behind it
+    // outside the TUN; strict_route drops port 53 on every other adapter
+    const rules = singbox({ proxyMode: 'tun' }, { serverIps: SERVER_IPS, lan: LAN }).route.rules
+    const dns = rules.findIndex((r) => r.action === 'hijack-dns' && r.process_path?.[0] === EXE)
+    const direct = rules.findIndex((r) => r.process_path?.[0] === EXE && r.action === 'route')
+    expect(rules[dns]).toEqual({ process_path: [EXE], port: [53], action: 'hijack-dns' })
+    expect(dns).toBe(1) // right after the xray loop guard
+    expect(direct).toBe(dns + 1)
+    // system-proxy mode: no TUN, nothing to hijack
+    const sys = singbox({ proxyMode: 'system' }, { lan: LAN }).route.rules
+    expect(sys.some((r) => r.action === 'hijack-dns')).toBe(false)
+  })
+
+  it('TUN + LAN: no IPv6 exclude at all → sing-box keeps the ::/0 route (a default gateway)', () => {
+    // Go's resolver (tailscaled) only asks the DNS of adapters with a default gateway
+    // (nodes with IPv4 only — an IPv6 node address would split ::/0 anyway)
+    const v4 = { 'nl.example.com': ['198.51.100.7'], 'hy.example.com': ['198.51.100.8'] }
+    const tun = singbox({ proxyMode: 'tun' }, { serverIps: v4, lan: LAN }).inbounds[0] as Tun
+    expect(tun.route_exclude_address).toEqual([
+      '198.51.100.7/32',
+      '198.51.100.8/32',
+      '100.64.0.0/10'
+    ])
+  })
 
   it('no bare process name, no source-port rule: nothing another program could imitate', () => {
     const json = JSON.stringify(singbox({ proxyMode: 'tun' }, { lan: LAN }).route.rules)

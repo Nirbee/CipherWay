@@ -330,6 +330,8 @@ export function registerIpcHandlers(getWindow: GetWindow, hooks?: HandlerHooks):
   let serverHints: Record<string, string> = {}
   const publish = (next: StatusUpdate): void => {
     devService?.onVpnStatus(next.state)
+    // LAN that could not reach its server while the VPN was coming up: once more
+    if (next.state === 'connected' && status.state !== 'connected') lanService?.onVpnConnected()
     // zapret runs only while the VPN is up (a reload passes «connecting» only)
     if (next.state === 'connected' || next.state === 'disconnected' || next.state === 'error') {
       void zapretService?.onVpn(next.state === 'connected').catch(() => undefined)

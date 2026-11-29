@@ -234,8 +234,8 @@ export interface LanBypass {
 /**
  * «LAN» (0.5.0) next to the VPN — only while LAN is switched on (the app rebuilds
  * the config when it is toggled), then in every proxy mode and routing mode:
- *  - the virtual LAN (100.64.0.0/10, fd7a:115c:a1e0::/48) never enters our
- *    TUN (route_exclude_address) — the LAN daemon's own adapter routes it; a
+ *  - the virtual LAN (100.64.0.0/10, fd7a:115c:a1e0::/48) is routed by the LAN
+ *    daemon's own adapter (IPv4: also excluded from our TUN, see below); a
  *    connection that still reaches sing-box (system proxy: a browser opening
  *    http://100.x…) goes direct, i.e. to that adapter;
  *  - the daemon's own traffic (control server, relay, peer-to-peer UDP from
@@ -244,11 +244,31 @@ export interface LanBypass {
  *  - the login server (Headscale) is direct and resolved directly.
  * Placed before sniff and the routing-mode switch: «Весь трафик через VPN»
  * doesn't take it either.
+ *
+ * TUN + DNS of the daemon (0.7.8). Its name lookups are not tied to an interface
+ * (tailscaled: a plain Go resolver, net/dnscache) and go to the DNS servers of
+ * the adapters that have a DEFAULT GATEWAY (Go's dnsReadConfig on Windows).
+ * strict_route drops port 53 everywhere but our TUN, so only the TUN's own DNS
+ * (172.19.0.2 / fdfe:…::2) can answer — and only when
+ *  - the daemon's port-53 traffic is hijacked into our DNS (rule 1 below), not
+ *    sent «direct» to 172.19.0.2, an address nobody listens on outside the TUN;
+ *  - the TUN keeps a default route. Excluded node IPs already split its IPv4
+ *    routes (no 0.0.0.0/0); its IPv6 half keeps ::/0 as long as nothing IPv6 is
+ *    excluded — so the LAN's IPv6 range is NOT excluded (TUN_LAN_EXCLUDE): the
+ *    daemon's adapter routes fd7a:115c:a1e0::/48 itself (a longer prefix than
+ *    ::/0), and what still reaches us goes direct by the ip_cidr rule.
+ * IPv6 off in Windows (ipv4Only) or a node with an IPv6 address: no default
+ * route on the TUN, LAN can't resolve its server while the VPN is in TUN mode.
  */
 export const LAN_ROUTE_EXCLUDE = [LAN_CIDR4, LAN_CIDR6]
+/** what the TUN leaves out for LAN: IPv4 only (see above) */
+export const TUN_LAN_EXCLUDE = [LAN_CIDR4]
 
-export function lanRules(lan: LanBypass): SbRouteRule[] {
+export function lanRules(lan: LanBypass, tun = false): SbRouteRule[] {
   return [
+    ...(tun
+      ? [{ process_path: [lan.exePath], port: [53], action: 'hijack-dns' as const }]
+      : []),
     { process_path: [lan.exePath], action: 'route', outbound: TAG_DIRECT },
     { ip_cidr: [...LAN_ROUTE_EXCLUDE], action: 'route', outbound: TAG_DIRECT }
   ]
@@ -257,12 +277,12 @@ export function lanRules(lan: LanBypass): SbRouteRule[] {
 function inbounds(p: GenParams): SbInbound[] {
   if (p.settings.proxyMode === 'tun') {
     // the node IPs get no TUN route: cipherway-xray.exe's connections to them leave via
-    // the physical NIC directly instead of looping through sing-box; nor does the LAN.
+    // the physical NIC directly instead of looping through sing-box; nor does the LAN (IPv4).
     // IPv4-only: no IPv6 address → no IPv6 routes either; IPv6 excludes are dropped
-    // too (nothing to carve them out of) — the LAN's fd7a::/48 included
+    // too (nothing to carve them out of). The LAN: IPv4 only — ::/0 must stay (lanRules)
     const exclude = [
       ...toExcludeCidrs(p.serverIps ?? {}),
-      ...(p.lan ? LAN_ROUTE_EXCLUDE : [])
+      ...(p.lan ? TUN_LAN_EXCLUDE : [])
     ].filter((c) => !p.ipv4Only || !c.includes(':'))
     return [
       {
@@ -384,7 +404,7 @@ export function generateSingboxConfig(p: GenParams): SbConfig {
       // their slots (first match wins).
       rules: [
         ...loopGuard,
-        ...(p.lan ? lanRules(p.lan) : []),
+        ...(p.lan ? lanRules(p.lan, tun) : []),
         { action: 'sniff' },
         ...(tun ? [{ protocol: ['dns'], action: 'hijack-dns' as const }] : []),
         ...directRules,

@@ -4,7 +4,13 @@ import { LanApiError } from './api'
 import type { DaemonStatus, UpParams } from './lanCtl'
 import type { LanBrokerState } from './lanBroker'
 import { LanStartError } from './LanDaemon'
-import { LanService, type LanServiceDeps } from './LanService'
+import {
+  isResolveFailure,
+  isUpTimeout,
+  LanService,
+  loginUnreachableText,
+  type LanServiceDeps
+} from './LanService'
 import { AdapterGate } from '../core/adapterGate'
 
 const KEY = 'hskey-auth-SECRET_never_logged_123'
@@ -474,5 +480,91 @@ describe('LanService: polling', () => {
     })
     await vi.waitFor(() => expect(t.views.at(-1)?.error?.kind).toBe('tailscale_running'))
     expect(t.daemon.start).toHaveBeenCalledTimes(1)
+  })
+})
+
+// the CLI's own words (cmd/tailscale/cli/up.go, 1.104.7) and the daemon's log line
+const UP_TIMEOUT =
+  'timeout waiting for Tailscale service to enter a Running state; check health with "tailscale status"'
+const RESOLVE_LOG =
+  '2026/11/30 01:13:40 control: fetch control key: Get "https://lan.cipherway.ru/key?v=148": failed to resolve "lan.cipherway.ru": no DNS fallback candidates remain for "lan.cipherway.ru"'
+
+describe('LanService: the login server out of reach (TUN coming up, 0.7.8)', () => {
+  it('pure: the CLI timeout and «failed to resolve» are recognised', () => {
+    expect(isUpTimeout(UP_TIMEOUT)).toBe(true)
+    expect(isUpTimeout('Tailscale is in use by another user')).toBe(false)
+    expect(isResolveFailure(['x', RESOLVE_LOG])).toBe(true)
+    expect(isResolveFailure(['magicsock: endpoints changed'])).toBe(false)
+    expect(loginUnreachableText([RESOLVE_LOG])).toMatch(/не смог найти сервер комнат/)
+    expect(loginUnreachableText([])).toMatch(/не смог подключиться к серверу комнат/)
+    for (const t of [loginUnreachableText([RESOLVE_LOG]), loginUnreachableText([])]) {
+      expect(t).toMatch(/Проверьте интернет/)
+      expect(t).toMatch(/Tailscale — закройте его/)
+      expect(t).not.toMatch(/timeout|Running/)
+    }
+  })
+
+  it('`up` gave up after 60 s, the daemon got in a bit later → LAN on, no error', async () => {
+    const t = setup({ loginGraceMs: 2000 }, { backend: ['NeedsLogin', 'NeedsLogin', 'NeedsLogin'] })
+    t.ctl.up.mockRejectedValueOnce(new Error(UP_TIMEOUT))
+    const v = await t.svc.setEnabled(true)
+    expect(v.phase).toBe('on')
+    expect(v.error).toBeNull()
+    expect(t.api.registerDevice).toHaveBeenCalledTimes(1) // no second key
+    expect(t.daemon.stop).not.toHaveBeenCalled()
+    expect(t.logs).toContain('LAN: сервер комнат не ответил за минуту — ждём ещё')
+    await t.svc.shutdown()
+  })
+
+  it('never got in: a Russian error about the server (DNS case from the daemon log), its log kept', async () => {
+    const daemonLines: string[] = []
+    const t = setup(
+      { loginGraceMs: 150, daemonLog: (l) => daemonLines.push(...l) },
+      { backend: Array(200).fill('NeedsLogin') }
+    )
+    t.ctl.up.mockRejectedValueOnce(new Error(UP_TIMEOUT))
+    t.daemon.readLog.mockResolvedValueOnce(['started', RESOLVE_LOG] as never)
+    const v = await t.svc.setEnabled(true)
+    expect(v.phase).toBe('error')
+    expect(v.error?.kind).toBe('login')
+    expect(v.error?.text).toMatch(/^LAN не смог найти сервер комнат/)
+    expect(daemonLines).toContain(RESOLVE_LOG)
+    expect(t.daemon.stop).toHaveBeenCalledTimes(1)
+  })
+
+  it('no «failed to resolve» in the log → «не смог подключиться»', async () => {
+    const t = setup({ loginGraceMs: 100 }, { backend: Array(200).fill('NeedsLogin') })
+    t.ctl.up.mockRejectedValueOnce(new Error(UP_TIMEOUT))
+    const v = await t.svc.setEnabled(true)
+    expect(v.error?.text).toMatch(/^LAN не смог подключиться к серверу комнат/)
+  })
+
+  it('the VPN connects after such a failure → LAN tries once more by itself (once)', async () => {
+    const t = setup({ loginGraceMs: 100 }, { backend: Array(200).fill('NeedsLogin') })
+    t.ctl.up.mockRejectedValueOnce(new Error(UP_TIMEOUT))
+    expect((await t.svc.setEnabled(true)).phase).toBe('error')
+    t.svc.onVpnConnected()
+    await vi.waitFor(() => expect(t.views.at(-1)?.phase).toBe('on'))
+    expect(t.api.registerDevice).toHaveBeenCalledTimes(2)
+    expect(t.logs).toContain('LAN: VPN подключён — подключаем LAN ещё раз')
+    // nothing to retry any more
+    t.svc.onVpnConnected()
+    expect(t.daemon.start).toHaveBeenCalledTimes(2)
+    await t.svc.shutdown()
+  })
+
+  it('other errors are not retried on a VPN connect; LAN switched off is never started', async () => {
+    const t = setup()
+    t.ctl.up.mockRejectedValueOnce(new Error('Tailscale is in use by another user: DESKTOP\\Anna'))
+    expect((await t.svc.setEnabled(true)).error?.kind).toBe('in_use')
+    t.svc.onVpnConnected()
+    expect(t.daemon.start).toHaveBeenCalledTimes(1)
+
+    const t2 = setup({ loginGraceMs: 100 }, { backend: Array(200).fill('NeedsLogin') })
+    t2.ctl.up.mockRejectedValueOnce(new Error(UP_TIMEOUT))
+    await t2.svc.setEnabled(true)
+    await t2.svc.setEnabled(false)
+    t2.svc.onVpnConnected()
+    expect(t2.daemon.start).toHaveBeenCalledTimes(1)
   })
 })

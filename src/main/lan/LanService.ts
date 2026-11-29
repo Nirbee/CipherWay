@@ -106,6 +106,32 @@ export interface LanServiceDeps {
   pollActiveMs?: number
   pollIdleMs?: number
   waitMs?: number
+  /** extra wait for Running after `up --timeout` gave up (the daemon keeps trying) */
+  loginGraceMs?: number
+}
+
+/**
+ * `up --timeout=60s` gave up waiting for Running (cmd/tailscale/cli/up.go:
+ * «timeout waiting for Tailscale service to enter a Running state»). The daemon
+ * itself keeps logging in with what `up` gave it — it is not an error yet.
+ */
+export function isUpTimeout(msg: string): boolean {
+  return /timeout waiting for .*running state|context deadline exceeded/i.test(msg)
+}
+
+/** The daemon's log: it could not resolve the login server (net/dnscache, dnsfallback). */
+export function isResolveFailure(lines: string[]): boolean {
+  return lines.some((l) => /failed to resolve|no DNS fallback candidates/i.test(l))
+}
+
+const HINT =
+  'Проверьте интернет; если на компьютере установлен Tailscale — закройте его. Если включён VPN, переподключите его — LAN попробует снова сам.'
+
+/** The text for a login that never reached the server (instead of the CLI's English). */
+export function loginUnreachableText(daemonLog: string[]): string {
+  return isResolveFailure(daemonLog)
+    ? `LAN не смог найти сервер комнат: не удалось узнать его адрес. ${HINT}`
+    : `LAN не смог подключиться к серверу комнат. ${HINT}`
 }
 
 const ERROR_TEXT: Record<LanErrorKind, string> = {
@@ -161,6 +187,8 @@ export class LanService {
   private lastRooms = 0
   private lastPings = 0
   private lastLogin = 0
+  /** the last start failed to reach the login server: the next VPN connect retries it */
+  private retryOnVpn = false
   private queue: Promise<unknown> = Promise.resolve()
 
   constructor(private d: LanServiceDeps) {
@@ -239,6 +267,7 @@ export class LanService {
 
   private async doEnable(gen: number, byUser: boolean): Promise<void> {
     this.stopTimer()
+    this.retryOnVpn = false
     if (!this.d.available) return this.fail('missing')
     if (!this.d.hasSubscription()) return this.fail('nosub')
     this.set({ phase: 'starting', error: null, message: 'Проверяем подписку…' })
@@ -442,7 +471,7 @@ export class LanService {
       if (status.backendState === 'Stopped' && status.selfIp && known) {
         // registered before, only switched off: no new key, no new device slot
         // (--hostname again: `up --reset` would put the PC name there otherwise)
-        await ctl.up({ loginServer: this.d.getLoginServer(), hostname: known })
+        await this.up(gen, ctl, { loginServer: this.d.getLoginServer(), hostname: known })
       } else {
         this.set({ message: 'Подключаем это устройство…' })
         let key
@@ -463,7 +492,7 @@ export class LanService {
         this.d.setHostname(key.hostname)
         await this.d.writeKey(this.d.keyFile, key.authKey)
         try {
-          await ctl.up({
+          await this.up(gen, ctl, {
             loginServer: key.loginServer,
             authKeyFile: this.d.keyFile,
             hostname: key.hostname
@@ -476,11 +505,63 @@ export class LanService {
       if (err instanceof Cancelled) throw err
       const msg = err instanceof Error ? err.message : String(err)
       this.d.log('error', `LAN: вход не удался: ${msg}`)
-      this.fail(isAccessError(msg) ? 'in_use' : 'login')
+      if (isAccessError(msg)) {
+        this.fail('in_use')
+      } else if (isUpTimeout(msg)) {
+        // the server never answered: say so in Russian (the daemon's log tells
+        // «not found» from «no answer»); the next VPN connect tries again
+        const daemon = await this.d.daemon().catch(() => null)
+        const lines = (await daemon?.readLog().catch(() => [])) ?? []
+        if (lines.length) this.d.daemonLog(lines)
+        this.check(gen)
+        this.retryOnVpn = true
+        this.fail('login', loginUnreachableText(lines))
+      } else {
+        this.fail('login')
+      }
       return false
     }
     this.check(gen)
     return true
+  }
+
+  /**
+   * `up`; when it gives up after its 60 s the daemon is still logging in with
+   * what it got (the key included): a VPN connected meanwhile (TUN: the daemon's
+   * DNS works only once the TUN is up) or a slow server gets one more minute.
+   */
+  private async up(gen: number, ctl: LanCtlLike, p: UpParams): Promise<void> {
+    try {
+      await ctl.up(p)
+    } catch (err) {
+      if (err instanceof Cancelled) throw err
+      const msg = err instanceof Error ? err.message : String(err)
+      if (!isUpTimeout(msg)) throw err
+      this.check(gen)
+      this.d.log('warn', 'LAN: сервер комнат не ответил за минуту — ждём ещё')
+      this.set({ message: 'Сервер комнат не отвечает — ждём ещё немного…' })
+      const grace = this.d.loginGraceMs ?? 60_000
+      const end = Date.now() + grace
+      while (Date.now() < end) {
+        await new Promise((r) => setTimeout(r, Math.min(1000, Math.max(20, grace / 10))))
+        this.check(gen)
+        const s = await ctl.status().catch(() => null)
+        this.check(gen)
+        if (s?.backendState === 'Running') return
+      }
+      throw err
+    }
+  }
+
+  /**
+   * The VPN connected (or reconnected): LAN that could not reach its server on
+   * the last start — the VPN was coming up at the same time — tries once more.
+   */
+  onVpnConnected(): void {
+    if (!this.retryOnVpn || !this.d.getEnabled() || this.v.phase !== 'error') return
+    this.retryOnVpn = false
+    this.d.log('info', 'LAN: VPN подключён — подключаем LAN ещё раз')
+    void this.enable(false)
   }
 
   private apiFail(err: unknown): void {
