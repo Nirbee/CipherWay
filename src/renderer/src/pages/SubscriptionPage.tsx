@@ -1,18 +1,20 @@
 import { useEffect, useState } from 'react'
 import { PageHeader } from '../components/PageHeader'
 import { Button, Card, Input } from '../components/ui'
-import { ExternalIcon, RefreshIcon, SupportIcon } from '../components/icons'
+import { RefreshIcon, SupportIcon } from '../components/icons'
 import { useSubscription } from '../store/subscriptionStore'
 import { useNav } from '../store/navStore'
 import { toast } from '../store/toastStore'
 import { openLink, useLinks } from '../hooks/useLinks'
+import { useRenew } from '../store/renewStore'
 import { daysLeft, formatAgo, formatBytes, formatDate, formatDays } from '../lib/format'
 import { cn } from '../lib/cn'
 
 export function SubscriptionPage() {
   const { data, loading, error, load, fetch, refresh } = useSubscription()
   const setPage = useNav((s) => s.setPage)
-  const { supportUrl, renewUrl } = useLinks()
+  const { supportUrl } = useLinks()
+  const openRenew = useRenew((s) => s.openDialog)
   const [url, setUrl] = useState('')
   const [editing, setEditing] = useState(false)
 
@@ -94,22 +96,17 @@ export function SubscriptionPage() {
               </div>
             )}
 
-            {(renewUrl || supportUrl) && (
-              <div className="mt-4 flex gap-2">
-                {renewUrl && (
-                  <Button size="sm" onClick={() => openLink(renewUrl)}>
-                    Продлить подписку
-                    <ExternalIcon width={13} height={13} />
-                  </Button>
-                )}
-                {supportUrl && (
-                  <Button size="sm" variant="secondary" onClick={() => openLink(supportUrl)}>
-                    <SupportIcon width={14} height={14} />
-                    Поддержка
-                  </Button>
-                )}
-              </div>
-            )}
+            <div className="mt-4 flex gap-2">
+              <Button size="sm" onClick={openRenew}>
+                Продлить подписку
+              </Button>
+              {supportUrl && (
+                <Button size="sm" variant="secondary" onClick={() => openLink(supportUrl)}>
+                  <SupportIcon width={14} height={14} />
+                  Поддержка
+                </Button>
+              )}
+            </div>
           </Card>
         )}
 

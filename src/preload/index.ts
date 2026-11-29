@@ -71,6 +71,10 @@ const api: ExposedApi = {
     setActive: (active) => ipcRenderer.send(IPC.supportSetActive, active),
     markRead: () => ipcRenderer.send(IPC.supportMarkRead)
   },
+  renew: {
+    options: () => ipcRenderer.invoke(IPC.renewOptions),
+    pay: (req) => ipcRenderer.invoke(IPC.renewPay, req)
+  },
   lan: {
     get: () => ipcRenderer.invoke(IPC.lanGet),
     setEnabled: (on) => ipcRenderer.invoke(IPC.lanSetEnabled, on),

@@ -25,6 +25,7 @@ import { SupportPage } from './pages/SupportPage'
 import { LanPage } from './pages/LanPage'
 import { StatsPage } from './pages/StatsPage'
 import { ImportSubscriptionDialog } from './components/ImportSubscriptionDialog'
+import { RenewDialog } from './components/RenewDialog'
 import { WhatsNew } from './components/WhatsNew'
 import { cn } from './lib/cn'
 import { Garland, HomeScenery, Snowfall, useNewYear } from './seasonal'
@@ -120,6 +121,7 @@ export default function App() {
     <div className={cn('app-shell relative flex text-text-primary', maximized && 'maximized')}>
       <Sidebar />
       <ImportSubscriptionDialog />
+      <RenewDialog />
       <Toaster />
       <WhatsNew />
       <Garland />

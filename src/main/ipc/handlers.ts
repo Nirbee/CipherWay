@@ -52,6 +52,8 @@ import {
   subscriptionToken
 } from '../support/client'
 import { SupportService } from '../support/SupportService'
+import { RenewClient } from '../renew/client'
+import type { RenewOptions, RenewPayResult } from '@shared/renew'
 import { createLanService } from '../lan'
 import type { LanService } from '../lan/LanService'
 import { LanLogFolder } from '../lan/logLines'
@@ -171,6 +173,17 @@ const supportPhotoSchema = z.object({
     ),
   mime: z.enum(SUPPORT_IMAGE_MIMES as [string, ...string[]]),
   caption: z.string().max(SUPPORT_CAPTION_MAX)
+})
+
+// «Продление подписки»: what the user picked in the dialog
+const renewPaySchema = z.object({
+  planId: z.number().int().positive().max(2_000_000_000),
+  days: z.number().int().min(1).max(3660),
+  method: z
+    .string()
+    .min(1)
+    .max(100)
+    .regex(/^[\w@.:-]+$/, 'bad method')
 })
 
 // «LAN»: ids from the bot, a room name, a room code
@@ -861,6 +874,27 @@ export function registerIpcHandlers(getWindow: GetWindow, hooks?: HandlerHooks):
     support.setActive(z.boolean().parse(active))
   })
   ipcMain.on(IPC.supportMarkRead, () => support.markRead())
+
+  // ---- «Продление подписки» ------------------------------------------------
+  // same server / token / device headers as the support chat
+  const renew = new RenewClient(async () => ({
+    apiBase: getSettings().apiBase,
+    subscriptionUrl: getSubscriptionUrl(),
+    deviceHeaders: await remnawave.deviceHeaders()
+  }))
+  ipcMain.handle(IPC.renewOptions, async (): Promise<RenewOptions> => renew.options())
+  ipcMain.handle(IPC.renewPay, async (_e, req: unknown): Promise<RenewPayResult> => {
+    const res = await renew.pay(renewPaySchema.parse(req))
+    if (res.kind === 'paid') return res
+    // the client let only an https:// link through (isSafePaymentUrl)
+    let opened = true
+    try {
+      await shell.openExternal(res.url)
+    } catch {
+      opened = false
+    }
+    return { kind: 'redirect', url: res.url, opened }
+  })
 
   // ---- «LAN» ---------------------------------------------------------------
   const lanLog = (level: LogEntry['level'], message: string): void =>

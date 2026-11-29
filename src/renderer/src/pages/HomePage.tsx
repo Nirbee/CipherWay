@@ -4,7 +4,7 @@ import { useSubscription } from '../store/subscriptionStore'
 import { useServers } from '../store/serversStore'
 import { useSettings } from '../store/settingsStore'
 import { useNav } from '../store/navStore'
-import { openLink, useLinks } from '../hooks/useLinks'
+import { useRenew } from '../store/renewStore'
 import { ROUTING_MODES } from '../components/ModeSwitch'
 import { ServerPicker } from '../components/ServerPicker'
 import { Button } from '../components/ui'
@@ -13,7 +13,6 @@ import {
   ArrowDownIcon,
   ArrowUpIcon,
   CardIcon,
-  ExternalIcon,
   MegaphoneIcon,
   SnowflakeIcon,
   PowerIcon,
@@ -112,7 +111,7 @@ function ProfileCard() {
   const refresh = useSubscription((s) => s.refresh)
   const refreshing = useSubscription((s) => s.loading)
   const setPage = useNav((s) => s.setPage)
-  const { renewUrl } = useLinks()
+  const openRenew = useRenew((s) => s.openDialog)
 
   if (!data) {
     return (
@@ -170,16 +169,13 @@ function ProfileCard() {
             <SupportIcon width={15} height={15} />
             Поддержка
           </Button>
-          {renewUrl && (
-            <Button
-              variant={soon || expired ? 'primary' : 'secondary'}
-              size="sm"
-              onClick={() => openLink(renewUrl)}
-            >
-              Продлить
-              <ExternalIcon width={13} height={13} />
-            </Button>
-          )}
+          <Button
+            variant={soon || expired ? 'primary' : 'secondary'}
+            size="sm"
+            onClick={openRenew}
+          >
+            Продлить
+          </Button>
         </div>
       </div>
 

@@ -12,6 +12,8 @@ interface SubscriptionStore {
   set: (data: SubscriptionView | null) => void
   fetch: (url: string) => Promise<boolean>
   refresh: () => Promise<void>
+  /** refresh without toasts (after a renewal); null = it failed */
+  refreshQuiet: () => Promise<SubscriptionView | null>
 }
 
 export const useSubscription = create<SubscriptionStore>((set) => ({
@@ -45,6 +47,15 @@ export const useSubscription = create<SubscriptionStore>((set) => ({
       const text = errorText(e)
       set({ loading: false, error: text })
       toast(`Подписка не обновилась: ${text}`, 'error')
+    }
+  },
+  refreshQuiet: async () => {
+    try {
+      const { view } = await window.api.subscription.refresh()
+      set({ data: view, loaded: true })
+      return view
+    } catch {
+      return null
     }
   }
 }))

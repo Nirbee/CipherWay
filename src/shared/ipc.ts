@@ -31,6 +31,7 @@ import type {
   DevStatsView,
   DevStatus
 } from './devversion'
+import type { RenewOptions, RenewPayRequest, RenewPayResult } from './renew'
 
 export const IPC = {
   // app
@@ -103,6 +104,12 @@ export const IPC = {
   /** «Поддержка» is on screen → poll every 10 s, replies count as read */
   supportSetActive: 'support:setActive',
   supportMarkRead: 'support:markRead',
+
+  // «Продление подписки» (src/shared/renew.ts; requests are made by main, the token stays there)
+  /** plans / terms / prices / payment methods for this subscription */
+  renewOptions: 'renew:options',
+  /** {planId, days, method} → the payment page is opened in the browser (https only) */
+  renewPay: 'renew:pay',
 
   // «LAN» (requests to the bot and the daemon are made by main)
   lanGet: 'lan:get',
@@ -253,6 +260,11 @@ export interface ExposedApi {
     image: (url: string) => Promise<string>
     setActive: (active: boolean) => void
     markRead: () => void
+  }
+  renew: {
+    options: () => Promise<RenewOptions>
+    /** creates the payment; a redirect is already opened in the system browser */
+    pay: (req: RenewPayRequest) => Promise<RenewPayResult>
   }
   lan: {
     get: () => Promise<LanView>
