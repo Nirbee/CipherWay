@@ -7,7 +7,8 @@ import {
 import { UpdateSchedule } from './schedule'
 
 // ---------------------------------------------------------------------------
-// App updates (GitHub Releases through electron-updater):
+// App updates (electron-updater; our server first, GitHub Releases as the
+// fallback — the order lives in @shared/updateFeeds, the switching in feeds.ts):
 //  * checks by itself — 30 s after start, every 3 h, after waking from sleep;
 //    background checks are silent (failures only go to the journal);
 //  * a found update is downloaded in the background right away;

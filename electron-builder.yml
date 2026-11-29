@@ -72,8 +72,10 @@ nsis:
   uninstallerIcon: build/icon.ico
   installerHeaderIcon: build/icon.ico
 
-# electron-updater feed — GitHub Releases (https://github.com/Nirbee/CipherWay).
-# Switch provider to 'generic' + url if you later move to a self-hosted server.
+# Releases are published to GitHub Releases (https://github.com/Nirbee/CipherWay);
+# our server mirrors those files. Where the app *looks* for updates (our server
+# first, GitHub last) is set at runtime: src/shared/updateFeeds.ts. This block
+# still goes into app-update.yml (cache folder name; the only feed of <= 0.7.6).
 publish:
   provider: github
   owner: Nirbee

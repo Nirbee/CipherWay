@@ -1122,7 +1122,9 @@ export function registerIpcHandlers(getWindow: GetWindow, hooks?: HandlerHooks):
   // dev / unpacked: no feed, unless CIPHERWAY_DEV_FAKE_UPDATE simulates one
   const fakeUpdate = app.isPackaged ? '' : (process.env.CIPHERWAY_DEV_FAKE_UPDATE ?? '')
   const updater = new AppUpdater({
-    backend: fakeUpdate ? devFakeBackend(fakeUpdate, () => app.quit()) : electronUpdaterBackend(),
+    backend: fakeUpdate
+      ? devFakeBackend(fakeUpdate, () => app.quit())
+      : electronUpdaterBackend(appLog),
     enabled: app.isPackaged || !!fakeUpdate,
     log: appLog,
     onState: (s) => {
