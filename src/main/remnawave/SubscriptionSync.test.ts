@@ -71,6 +71,26 @@ describe('diffOutbounds', () => {
     expect(d.modified).toEqual(['X#2'])
   })
 
+  it('xhttp: a changed extra / mode is a real change, the same extra is not', () => {
+    const x = (extra: object, mode = 'packet-up'): string =>
+      vless('CDN', {
+        security: 'tls',
+        type: 'xhttp',
+        mode,
+        extra: JSON.stringify(extra)
+      })
+    const a = list(x({ uplinkHTTPMethod: 'GET', xmux: { maxConcurrency: '8-16' } }))
+    // a fresh parse of the same link: other objects, the same JSON
+    expect(diffOutbounds(a, list(x({ uplinkHTTPMethod: 'GET', xmux: { maxConcurrency: '8-16' } }))).restartNeeded).toBe(false)
+    const b = list(x({ uplinkHTTPMethod: 'POST' }))
+    expect(diffOutbounds(a, b).modified).toEqual(['CDN'])
+    const changes = fieldChanges(a[0], b[0])
+    expect(changes.map((c) => c.field)).toEqual(['xhttpExtra'])
+    expect(describeFieldChanges('CDN', changes)).toBe('CDN: параметры xhttp')
+    const c = list(x({ uplinkHTTPMethod: 'GET', xmux: { maxConcurrency: '8-16' } }, 'auto'))
+    expect(describeFieldChanges('CDN', fieldChanges(a[0], c[0]))).toBe('CDN: режим xhttp packet-up → auto')
+  })
+
   it('caches of ≤0.4.2 have ids from the whole link: restart once, by name', () => {
     const old = base.map((o) => ({ ...o, id: `ob_old_${o.name}` }))
     const d = diffOutbounds(old, base)

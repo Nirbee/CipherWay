@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest'
+import { VLESS_A, VLESS_XHTTP, XHTTP_EXTRA } from '../core/fixtures'
 import {
   decodeBase64,
+  normalizeNetwork,
   parseHysteria2,
   parseOutbounds,
   parseUri,
   parseVless,
-  parseVmess
+  parseVmess,
+  parseXhttpExtra
 } from './parsers'
 
 describe('decodeBase64', () => {
@@ -116,5 +119,102 @@ describe('parseOutbounds', () => {
   it('skips invalid lines', () => {
     const out = parseOutbounds(links + '\n\nnot-a-uri\n#comment')
     expect(out).toHaveLength(2)
+  })
+})
+
+describe('parseVless (xhttp through a CDN)', () => {
+  it('keeps path / host / mode / extra and the TLS params', () => {
+    const o = parseVless(VLESS_XHTTP)!
+    expect(o).toMatchObject({
+      protocol: 'vless',
+      server: 'cdn.example.com',
+      port: 443,
+      uuid: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+      encryption: 'none',
+      security: 'tls',
+      network: 'xhttp',
+      path: '/api/poll',
+      host: 'cdn.example.com',
+      xhttpMode: 'packet-up',
+      serverName: 'cdn.example.com',
+      fingerprint: 'firefox',
+      alpn: 'h2',
+      name: '🇩🇪 CDN'
+    })
+    expect(o.xhttpExtra).toEqual(XHTTP_EXTRA)
+    expect(o.xhttpExtra?.uplinkHTTPMethod).toBe('GET')
+  })
+
+  it('splithttp is the old name of xhttp', () => {
+    const o = parseVless(VLESS_XHTTP.replace('type=xhttp', 'type=splithttp'))!
+    expect(o.network).toBe('xhttp')
+    expect(o.xhttpMode).toBe('packet-up')
+  })
+
+  it('a broken extra does not drop the server: it stays, without extra', () => {
+    const uri = VLESS_XHTTP.replace(/&extra=[^&]*/, '&extra=%7B%22xmux%22%3A')
+    const o = parseVless(uri)!
+    expect(o).not.toBeNull()
+    expect(o.network).toBe('xhttp')
+    expect(o.xhttpExtra).toBeUndefined()
+    expect(parseOutbounds(uri)).toHaveLength(1)
+  })
+
+  it('no extra / no mode at all', () => {
+    const o = parseVless(VLESS_XHTTP.replace(/&extra=[^&]*/, '').replace('&mode=packet-up', ''))!
+    expect(o.network).toBe('xhttp')
+    expect(o.xhttpExtra).toBeUndefined()
+    expect(o.xhttpMode).toBeUndefined()
+  })
+
+  it('a REALITY / raw node gets no xhttp fields', () => {
+    const o = parseVless(VLESS_A)!
+    expect(o.network).toBe('tcp')
+    expect('xhttpExtra' in o).toBe(false)
+    expect('xhttpMode' in o).toBe(false)
+    expect(o.alpn).toBeUndefined()
+  })
+
+  it('the whole base64 subscription body with an xhttp node in it', () => {
+    const body = Buffer.from([VLESS_A, VLESS_XHTTP].join('\n')).toString('base64')
+    const out = parseOutbounds(body)
+    expect(out.map((o) => o.network)).toEqual(['tcp', 'xhttp'])
+    expect(out[1].xhttpExtra).toEqual(XHTTP_EXTRA)
+  })
+})
+
+describe('normalizeNetwork / parseXhttpExtra', () => {
+  it('maps link types', () => {
+    expect(normalizeNetwork('ws')).toBe('ws')
+    expect(normalizeNetwork('grpc')).toBe('grpc')
+    expect(normalizeNetwork('xhttp')).toBe('xhttp')
+    expect(normalizeNetwork('SplitHTTP')).toBe('xhttp')
+    expect(normalizeNetwork('raw')).toBe('tcp')
+    expect(normalizeNetwork('tcp')).toBe('tcp')
+    expect(normalizeNetwork(null)).toBe('tcp')
+    expect(normalizeNetwork('kcp')).toBe('tcp')
+  })
+
+  it('takes JSON objects only', () => {
+    expect(parseXhttpExtra('{"a":1}')).toEqual({ a: 1 })
+    // encoded twice by some panel
+    expect(parseXhttpExtra(encodeURIComponent('{"a":1}'))).toEqual({ a: 1 })
+    expect(parseXhttpExtra('[1]')).toBeUndefined()
+    expect(parseXhttpExtra('"x"')).toBeUndefined()
+    expect(parseXhttpExtra('{')).toBeUndefined()
+    expect(parseXhttpExtra('')).toBeUndefined()
+    expect(parseXhttpExtra(null)).toBeUndefined()
+  })
+})
+
+describe('parseVless (ws / grpc)', () => {
+  const base = 'vless://u@h.example.com:443?security=tls&sni=h.example.com'
+  it('ws: path and host', () => {
+    const o = parseVless(`${base}&type=ws&path=%2Fws&host=h.example.com&alpn=http%2F1.1#WS`)!
+    expect(o).toMatchObject({ network: 'ws', path: '/ws', host: 'h.example.com', alpn: 'http/1.1' })
+  })
+  it('grpc: serviceName (or the older path)', () => {
+    expect(parseVless(`${base}&type=grpc&serviceName=svc#G`)!.path).toBe('svc')
+    expect(parseVless(`${base}&type=grpc&path=old#G`)!.path).toBe('old')
   })
 })

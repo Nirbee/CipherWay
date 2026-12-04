@@ -18,6 +18,45 @@ export const HY2 =
   'hysteria2://s3cr3t-pass@hy.example.com:8443?sni=hy.example.com&obfs=salamander' +
   '&obfs-password=obfs-pass#Finland%20HY2'
 
+/**
+ * xhttp `extra` of a CDN entry that only lets GET through (the shape Remnawave
+ * puts into the link: uplink in a header, session in the path, seq in the query).
+ */
+export const XHTTP_EXTRA = {
+  xmux: {
+    cMaxReuseTimes: '128-256',
+    maxConcurrency: '8-16',
+    hKeepAlivePeriod: 30,
+    hMaxRequestTimes: '600-1000',
+    hMaxReusableSecs: '1800-3600'
+  },
+  seqKey: 'offset',
+  headers: { Accept: 'application/json, text/plain, */*', 'Cache-Control': 'no-cache' },
+  sessionKey: 'sid',
+  xPaddingKey: 'q',
+  seqPlacement: 'query',
+  uplinkDataKey: 'X-Token',
+  xPaddingBytes: '48-320',
+  xPaddingMethod: 'tokenish',
+  sessionPlacement: 'path',
+  uplinkHTTPMethod: 'GET',
+  xPaddingObfsMode: true,
+  xPaddingPlacement: 'query',
+  scMaxBufferedPosts: 64,
+  scMaxEachPostBytes: '1536-6144',
+  uplinkDataPlacement: 'header',
+  scMinPostsIntervalMs: '10-30',
+  serverMaxHeaderBytes: 32768
+}
+
+/** VLESS + xhttp (packet-up) + TLS through a CDN */
+export const VLESS_XHTTP =
+  'vless://aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee@cdn.example.com:443' +
+  '?encryption=none&type=xhttp&path=%2Fapi%2Fpoll&host=cdn.example.com&mode=packet-up' +
+  `&extra=${encodeURIComponent(JSON.stringify(XHTTP_EXTRA))}` +
+  '&security=tls&sni=cdn.example.com&fp=firefox&alpn=h2' +
+  '#%F0%9F%87%A9%F0%9F%87%AA%20CDN'
+
 /** what the panel returns for a non-clash UA: base64(XRAY links) */
 export const MIXED_SUB_BODY = Buffer.from([VLESS_A, VLESS_B, HY2].join('\n')).toString('base64')
 

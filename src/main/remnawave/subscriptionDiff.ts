@@ -25,6 +25,9 @@ const HARD_FIELDS: (keyof OutboundConfig)[] = [
   'network',
   'path',
   'host',
+  'alpn',
+  'xhttpMode',
+  'xhttpExtra',
   'password',
   'sni',
   'obfs',
@@ -33,8 +36,15 @@ const HARD_FIELDS: (keyof OutboundConfig)[] = [
 ]
 const SOFT_FIELDS: (keyof OutboundConfig)[] = ['shortId', 'fingerprint', 'spiderX']
 
+/** a field as text: objects (xhttp `extra`) by their JSON, missing = '' */
+function fieldText(o: OutboundConfig, f: keyof OutboundConfig): string {
+  const v = o[f]
+  if (v == null) return ''
+  return typeof v === 'object' ? JSON.stringify(v) : String(v)
+}
+
 const differs = (a: OutboundConfig, b: OutboundConfig, fields: (keyof OutboundConfig)[]): boolean =>
-  fields.some((f) => (a[f] ?? '') !== (b[f] ?? ''))
+  fields.some((f) => fieldText(a, f) !== fieldText(b, f))
 
 /** name → outbound; a repeated name gets «name#2» so nothing is lost. */
 function byName(list: OutboundConfig[]): Map<string, OutboundConfig> {
@@ -100,6 +110,9 @@ const FIELD_LABEL: Partial<Record<keyof OutboundConfig, string>> = {
   network: 'транспорт',
   path: 'путь',
   host: 'host',
+  alpn: 'ALPN',
+  xhttpMode: 'режим xhttp',
+  xhttpExtra: 'параметры xhttp',
   password: 'пароль',
   sni: 'SNI',
   obfs: 'obfs',
@@ -115,6 +128,8 @@ const SHOWN_VALUES = new Set<keyof OutboundConfig>([
   'security',
   'fingerprint',
   'network',
+  'alpn',
+  'xhttpMode',
   'obfs',
   'insecure'
 ])
@@ -128,8 +143,8 @@ export interface FieldChange {
 /** Every connection field (hard and soft) that differs between two copies of a server. */
 export function fieldChanges(a: OutboundConfig, b: OutboundConfig): FieldChange[] {
   return [...HARD_FIELDS, ...SOFT_FIELDS]
-    .filter((f) => String(a[f] ?? '') !== String(b[f] ?? ''))
-    .map((f) => ({ field: f, from: String(a[f] ?? ''), to: String(b[f] ?? '') }))
+    .filter((f) => fieldText(a, f) !== fieldText(b, f))
+    .map((f) => ({ field: f, from: fieldText(a, f), to: fieldText(b, f) }))
 }
 
 /**

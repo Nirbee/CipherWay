@@ -1,4 +1,4 @@
-import type { OutboundConfig, Protocol } from '@shared/types'
+import type { OutboundConfig, Protocol, TransportNetwork } from '@shared/types'
 
 // ---------------------------------------------------------------------------
 // URI parsers for the proxy schemes Remnawave subscriptions emit.
@@ -41,7 +41,48 @@ function looksLikeBase64(input: string): boolean {
   return /^[A-Za-z0-9+/_=\s-]+$/.test(t) && t.length > 16
 }
 
-// --- VLESS (incl. REALITY / TLS / ws / grpc) -------------------------------
+/**
+ * `type` of a link → our transport. `splithttp` is the old name of `xhttp`,
+ * `raw` the new name of `tcp`; anything else (kcp, httpupgrade…) has always
+ * been sent as plain RAW — it stays `tcp`.
+ */
+export function normalizeNetwork(type: string | null | undefined): TransportNetwork {
+  switch ((type ?? '').trim().toLowerCase()) {
+    case 'ws':
+      return 'ws'
+    case 'grpc':
+      return 'grpc'
+    case 'xhttp':
+    case 'splithttp':
+      return 'xhttp'
+    default:
+      return 'tcp'
+  }
+}
+
+/**
+ * xhttp `extra` of a share link: a JSON object (URLSearchParams has already
+ * undone the URL encoding). Anything else — broken JSON, an array, a string —
+ * is dropped: the node stays in the list, with the plain xhttp settings.
+ */
+export function parseXhttpExtra(v: string | null | undefined): Record<string, unknown> | undefined {
+  if (v == null || v.trim() === '') return undefined
+  for (const text of [v, safeDecode(v)]) {
+    if (!text) continue
+    try {
+      const parsed: unknown = JSON.parse(text)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>
+      }
+      return undefined
+    } catch {
+      // maybe encoded twice — try the decoded copy
+    }
+  }
+  return undefined
+}
+
+// --- VLESS (incl. REALITY / TLS / ws / grpc / xhttp) ------------------------
 
 export function parseVless(uri: string): OutboundConfig | null {
   if (!uri.startsWith('vless://')) return null
@@ -53,7 +94,7 @@ export function parseVless(uri: string): OutboundConfig | null {
   }
   const q = url.searchParams
   const security = (q.get('security') as 'reality' | 'tls' | 'none' | null) ?? 'none'
-  const network = (q.get('type') as OutboundConfig['network'] | null) ?? 'tcp'
+  const network = normalizeNetwork(q.get('type'))
   const name = safeDecode(url.hash.slice(1)) || `${url.hostname}:${url.port}`
 
   return {
@@ -72,8 +113,16 @@ export function parseVless(uri: string): OutboundConfig | null {
     fingerprint: q.get('fp') || undefined,
     spiderX: safeDecode(q.get('spx')),
     network,
-    path: safeDecode(q.get('path')),
+    // gRPC links carry the service name as `serviceName` (older ones as `path`)
+    path: safeDecode(q.get('path')) ?? (network === 'grpc' ? safeDecode(q.get('serviceName')) : undefined),
     host: q.get('host') || undefined,
+    alpn: q.get('alpn') || undefined,
+    ...(network === 'xhttp'
+      ? {
+          xhttpMode: q.get('mode') || undefined,
+          xhttpExtra: parseXhttpExtra(q.get('extra'))
+        }
+      : {}),
     raw: uri
   }
 }
@@ -137,7 +186,7 @@ export function parseVmess(uri: string): OutboundConfig | null {
       port: Number(json.port) || 443,
       uuid: json.id,
       security: json.tls === 'tls' ? 'tls' : 'none',
-      network: (json.net as OutboundConfig['network']) || 'tcp',
+      network: normalizeNetwork(json.net),
       path: json.path,
       host: json.host,
       serverName: json.sni || json.host,

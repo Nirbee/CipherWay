@@ -18,6 +18,8 @@ export const AUTO_OUTBOUND_ID = 'auto'
 
 export type Protocol = 'vless' | 'hysteria2' | 'vmess'
 
+export type TransportNetwork = 'tcp' | 'ws' | 'grpc' | 'xhttp'
+
 /** A single proxy outbound parsed from a Remnawave subscription. */
 export interface OutboundConfig {
   id: string
@@ -36,9 +38,17 @@ export interface OutboundConfig {
   serverName?: string
   fingerprint?: string
   spiderX?: string
-  network?: 'tcp' | 'ws' | 'grpc'
+  /** transport (`type` of the link); `splithttp` arrives as `xhttp`, unknown ones as `tcp` */
+  network?: TransportNetwork
+  /** ws / xhttp path, gRPC serviceName */
   path?: string
   host?: string
+  /** TLS ALPN from the link, as sent (`h2,http/1.1`) */
+  alpn?: string
+  /** xhttp `mode` (auto / packet-up / stream-up / stream-one) */
+  xhttpMode?: string
+  /** xhttp `extra` of the link (JSON object) → xray `xhttpSettings.extra` */
+  xhttpExtra?: Record<string, unknown>
   // Hysteria2
   password?: string
   sni?: string

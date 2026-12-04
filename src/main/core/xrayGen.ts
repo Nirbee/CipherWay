@@ -43,8 +43,34 @@ export interface XrayConfig {
 const inTag = (id: string): string => `in-${id}`
 const outTag = (id: string): string => `out-${id}`
 
+/** `alpn=h2,http/1.1` of a link → xray's list; empty = xray's default */
+function alpnList(alpn: string | undefined): string[] {
+  return (alpn ?? '')
+    .split(',')
+    .map((a) => a.trim())
+    .filter(Boolean)
+}
+
+/**
+ * xhttp transport. With `extra`, xray takes ALL the other settings from it and
+ * only host / path / mode from the outer object (SplitHTTPConfig.Build in
+ * infra/conf/transport_method.go, same in 26.7.28 and 26.11.9) — so the
+ * share link's `extra` goes there as is: the uplink method / placements /
+ * padding / xmux the server expects (a CDN that only lets GET through needs
+ * `uplinkHTTPMethod: GET`, without it the uplink goes out as POST).
+ */
+function xhttpSettings(o: OutboundConfig): Record<string, unknown> {
+  return {
+    path: o.path || '/',
+    ...(o.host ? { host: o.host } : {}),
+    mode: o.xhttpMode || 'auto',
+    ...(o.xhttpExtra && Object.keys(o.xhttpExtra).length ? { extra: o.xhttpExtra } : {})
+  }
+}
+
 function streamSettings(o: OutboundConfig): Record<string, unknown> {
-  const network = o.network === 'ws' || o.network === 'grpc' ? o.network : 'raw'
+  const network =
+    o.network === 'ws' || o.network === 'grpc' || o.network === 'xhttp' ? o.network : 'raw'
   const s: Record<string, unknown> = { network }
 
   if (o.security === 'reality') {
@@ -58,9 +84,11 @@ function streamSettings(o: OutboundConfig): Record<string, unknown> {
     }
   } else if (o.security === 'tls') {
     s.security = 'tls'
+    const alpn = alpnList(o.alpn)
     s.tlsSettings = {
       serverName: o.serverName ?? o.host ?? o.server,
-      fingerprint: o.fingerprint ?? 'chrome'
+      fingerprint: o.fingerprint ?? 'chrome',
+      ...(alpn.length ? { alpn } : {})
     }
   } else {
     s.security = 'none'
@@ -70,6 +98,8 @@ function streamSettings(o: OutboundConfig): Record<string, unknown> {
     s.wsSettings = { path: o.path ?? '/', ...(o.host ? { host: o.host } : {}) }
   } else if (network === 'grpc') {
     s.grpcSettings = { serviceName: o.path ?? '' }
+  } else if (network === 'xhttp') {
+    s.xhttpSettings = xhttpSettings(o)
   }
   return s
 }
