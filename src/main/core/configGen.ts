@@ -1,5 +1,7 @@
 import { AUTO_OUTBOUND_ID, type AppSettings, type OutboundConfig } from '@shared/types'
 import {
+  FAKEIP_SERVER,
+  fakeIpDnsRules,
   ruleSkeleton,
   SLOT_DNS,
   SLOT_FINAL,
@@ -327,11 +329,24 @@ export const RULE_MODE_TAIL: SbRouteRule = {
   outbound: SLOT_FINAL
 }
 
+/** FakeIP range (sing-box docs: dns/server/fakeip) — IPv4 only, dns.strategy is ipv4_only */
+export const FAKEIP_RANGE4 = '198.18.0.0/15'
+
+/**
+ * «Быстрый DNS (FakeIP)» (0.7.11): TUN only — in the system-proxy mode programs
+ * hand the domain to the mixed inbound themselves, nothing to speed up there.
+ * Which domains get fake addresses: rules/compile.ts (fakeIpEligible).
+ */
+export function fakeIpOn(settings: AppSettings): boolean {
+  return settings.proxyMode === 'tun' && settings.fastDns !== false
+}
+
 export function generateSingboxConfig(p: GenParams): SbConfig {
   const nodeTags = p.outbounds.map((o) => o.id)
-  const slots = ruleSkeleton(p.slots.groups, p.slots.dir, nodeTags, p.slots.selectors)
-  const proxyOutbounds = p.outbounds.map((o) => buildOutbound(o, p.xrayPorts[o.id]))
   const tun = p.settings.proxyMode === 'tun'
+  const fakeIp = fakeIpOn(p.settings)
+  const slots = ruleSkeleton(p.slots.groups, p.slots.dir, nodeTags, p.slots.selectors, { fakeIp })
+  const proxyOutbounds = p.outbounds.map((o) => buildOutbound(o, p.xrayPorts[o.id]))
   const nodeDomains = serverDomains(p.outbounds)
   // the subscription server and the LAN login server: direct and resolved
   // directly in every mode
@@ -367,12 +382,19 @@ export function generateSingboxConfig(p: GenParams): SbConfig {
         // «Ускорение без VPN»: its direct domains, never the provider's DNS (a stub
         // page) — DoH straight to Google, Cloudflare as the fallback (compile.ts)
         { type: 'https', tag: ZAPRET_DNS_SERVER, server: '8.8.8.8' },
-        { type: 'https', tag: ZAPRET_DNS_SERVER2, server: '1.1.1.1' }
+        { type: 'https', tag: ZAPRET_DNS_SERVER2, server: '1.1.1.1' },
+        ...(fakeIp ? [{ type: 'fakeip', tag: FAKEIP_SERVER, inet4_range: FAKEIP_RANGE4 }] : [])
       ],
       rules: [
         ...(localDomains.length ? [{ domain: localDomains, server: 'local' }] : []),
         // «Напрямую»: nothing goes through the tunnel, DNS included
         { clash_mode: CLASH_MODE.direct, server: 'local' },
+        // FakeIP: never for the LAN daemon — its traffic goes direct (lanRules),
+        // so its names are resolved for real by the direct resolver. It asks the
+        // TUN's DNS itself (plain Go resolver): the query carries its process
+        ...(fakeIp && p.lan ? [{ process_path: [p.lan.exePath], server: 'local' }] : []),
+        // «Весь трафик через VPN»: every connection goes to the server by its domain
+        ...(fakeIp ? fakeIpDnsRules({ clash_mode: CLASH_MODE.global }) : []),
         { clash_mode: CLASH_MODE.global, server: 'remote' },
         // the user's rules, same order: «напрямую» domains via the local
         // resolver, «через VPN» ones via the tunnel

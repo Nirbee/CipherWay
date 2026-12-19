@@ -160,7 +160,8 @@ const settingsPatchSchema = z
     apiBase: apiBaseSchema,
     pingMode: z.enum(['keepalive', 'connect', 'tcp']),
     pingTimeoutSec: z.number().int().min(PING_TIMEOUT_MIN_S).max(PING_TIMEOUT_MAX_S),
-    newYearDecor: newYearModeSchema
+    newYearDecor: newYearModeSchema,
+    fastDns: z.boolean()
   })
   .partial()
 

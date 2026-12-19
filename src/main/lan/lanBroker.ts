@@ -271,6 +271,8 @@ function Start-Daemon {
   $env:TMP = $TmpD
   $d = Start-Process -FilePath $Exe -ArgumentList (Daemon-Args) -WorkingDirectory $LanDir -NoNewWindow -PassThru -RedirectStandardError $LogF -RedirectStandardOutput $OutF
   $null = $d.Handle
+  # «above normal» like the cores: every LAN packet wakes it (core/priority.ts)
+  try { $d.PriorityClass = [Diagnostics.ProcessPriorityClass]::AboveNormal } catch {}
   $script:Started = Now-Ms
   $State.pid = $d.Id
   $State.exitCode = $null

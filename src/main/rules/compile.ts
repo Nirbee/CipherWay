@@ -30,6 +30,9 @@ import {
 // decompiled once (see geo.ts).
 // DNS follows the same order: domains of D slots → local DNS, of P slots →
 // the tunnel (cw-<g>-dn / cw-<g>-pn hold only the domain matchers).
+// «Быстрый DNS (FakeIP)», TUN only (0.7.11): cw-<g>-pf / cw-fk hold the domains
+// that may get a fake address instead of a lookup through the tunnel — only
+// where the route does not depend on the real address (see fakeIpEligible).
 // Pure — unit tested in compile.test.ts.
 // ---------------------------------------------------------------------------
 
@@ -321,6 +324,76 @@ export function domainOnly(rules: HeadlessRule[]): HeadlessRule[] {
   return out
 }
 
+// ---------------------------------------------------------------------------
+// «Быстрый DNS (FakeIP)» (0.7.11, TUN only). The core answers a lookup at once
+// with an address from 198.18.0.0/15 and, when the program connects to it,
+// takes the domain back and sends the domain itself to the server — no
+// lookup through the tunnel before every new site (one round trip to the
+// server less; after an idle minute also no new DoH connection through it).
+// The route of such a connection is decided by its domain only: a rule that
+// matches the real address (GEOIP / IP-CIDR, «Россия напрямую» = geoip-ru)
+// never sees one. So a domain gets a fake address only when no rule BEFORE
+// the deciding one could have sent it elsewhere by address — or by program
+// (the DNS query comes from the system's DNS service, not from the program;
+// «Напрямую + zapret» for a program learns the real addresses of its
+// connections, processIps.ts):
+//   cw-<g>-pf  the domains of slot P<g> — when every earlier run that matches
+//              by address / program has the same way as P<g>;
+//   cw-fk      everything (match-all) — when «Всё остальное» goes through the
+//              VPN and every run that matches by address / program does too
+//              (the zapret «напрямую» set included: fakeIpFinalFile).
+// Direct domains (D slots, zapret, the subscription / node / LAN hosts) are
+// always resolved for real.
+// ---------------------------------------------------------------------------
+
+/** cw-<g>-pf: domains of slot P<g> that may get a fake address */
+export const fakeSlotTag = (g: number): string => `cw-${g}-pf`
+/** match-all set of «Всё остальное» while it may get fake addresses */
+export const FAKEIP_FINAL = 'cw-fk'
+/** the fakeip DNS server's tag (configGen.ts) */
+export const FAKEIP_SERVER = 'fakeip'
+/** what a fake answer lives in the caches of Windows and programs, seconds */
+export const FAKEIP_TTL = 1
+/** a headless rule every domain matches */
+export const MATCH_ANY_DOMAIN: HeadlessRule = { domain_regex: ['.'] }
+
+const REAL_TARGET_KEYS = [
+  'ip_cidr',
+  'ip_is_private',
+  'process_name',
+  'process_path',
+  'process_path_regex',
+  'package_name'
+]
+
+/** A rule that matches by what the DNS layer can't see: the real address or the program. */
+export function needsRealTarget(r: HeadlessRule): boolean {
+  if (r.type === 'logical' && Array.isArray(r.rules))
+    return (r.rules as HeadlessRule[]).some(needsRealTarget)
+  return REAL_TARGET_KEYS.some((k) => {
+    const v = r[k]
+    return Array.isArray(v) ? v.length > 0 : v !== undefined && v !== false
+  })
+}
+
+/**
+ * Domains of a P run may get fake addresses: every earlier run that matches
+ * by address / program («blockers», as `kind:target`) leads the same way.
+ */
+export function fakeIpEligible(blockers: Iterable<string>, outcome: string): boolean {
+  for (const b of blockers) if (b !== outcome) return false
+  return true
+}
+
+/** cw-fk with what the zapret sets hold now — the SidecarManager writes it with them. */
+export function fakeIpFinalFile(
+  layoutAllows: boolean,
+  z: ZapretRouting = NO_ZAPRET
+): Record<string, string> {
+  const ok = layoutAllows && !z.direct.some(needsRealTarget)
+  return { [slotFile(FAKEIP_FINAL)]: ruleSetText(ok ? [MATCH_ANY_DOMAIN] : []) }
+}
+
 /** Rule-set source file text. Compact, always starts with `{"version":` (the TUN broker checks that). */
 export function ruleSetText(rules: HeadlessRule[]): string {
   return JSON.stringify({ version: 3, rules })
@@ -337,6 +410,8 @@ export interface RuleLayout {
   programs: Record<string, string[]>
   /** geo sets that could not be loaded (their rules are skipped) */
   missing: string[]
+  /** «Всё остальное» may get fake addresses as far as the user's rules go (fakeIpFinalFile) */
+  fakeFinal: boolean
 }
 
 /**
@@ -354,6 +429,9 @@ export function layoutRules(
   const labels: Record<string, string> = {}
   const programs: Record<string, string[]> = {}
   const content = new Map<string, HeadlessRule[]>()
+  const fake = new Map<number, HeadlessRule[]>()
+  // ways (`kind:target`) of the runs so far that match by address / program
+  const blockers = new Set<string>()
   const missing = new Set<string>()
 
   let pos = 0 // index in the flat slot sequence D0 P0 X0 D1 …
@@ -374,6 +452,9 @@ export function layoutRules(
     labels[tag] = run.label
     if (run.programs.length) programs[tag] = [...run.programs]
     if (run.kind === 'proxy') selectors[slotSelector(g)] = run.target
+    const outcome = `${run.kind}:${run.target}`
+    if (run.kind === 'proxy' && fakeIpEligible(blockers, outcome)) fake.set(g, domainOnly(rules))
+    if (rules.some(needsRealTarget)) blockers.add(outcome)
     pos++
   }
 
@@ -385,11 +466,20 @@ export function layoutRules(
       if (kind !== 'reject')
         files[slotFile(slotTag(g, kind, true))] = ruleSetText(domainOnly(rules))
     }
+    files[slotFile(fakeSlotTag(g))] = ruleSetText(fake.get(g) ?? [])
     selectors[slotSelector(g)] ??= TAG_PROXY_GROUP
   }
   selectors[SLOT_FINAL] = plan.final
   selectors[SLOT_DNS] = plan.final === TAG_DIRECT ? TAG_DIRECT : TAG_PROXY_GROUP
-  return { files, selectors, labels, programs, missing: [...missing] }
+  const fakeFinal =
+    plan.final === TAG_PROXY_GROUP && fakeIpEligible(blockers, `proxy:${TAG_PROXY_GROUP}`)
+  Object.assign(files, fakeIpFinalFile(fakeFinal))
+  return { files, selectors, labels, programs, missing: [...missing], fakeFinal }
+}
+
+export interface SkeletonOptions {
+  /** «Быстрый DNS (FakeIP)»: the cw-<g>-pf / cw-fk sets get their DNS rules */
+  fakeIp?: boolean
 }
 
 export interface RuleSkeleton {
@@ -409,8 +499,10 @@ export function ruleSkeleton(
   groups: number,
   dir: string,
   nodeTags: string[],
-  defaults: Record<string, string>
+  defaults: Record<string, string>,
+  opts: SkeletonOptions = {}
 ): RuleSkeleton {
+  const { fakeIp = false } = opts
   const ruleSets: SbRuleSet[] = []
   const routeRules: SbRouteRule[] = []
   const dnsRules: Record<string, unknown>[] = []
@@ -433,6 +525,10 @@ export function ruleSkeleton(
         routeRules.push({ rule_set: [tag], action: 'route', outbound: slotSelector(g) })
       } else {
         routeRules.push({ rule_set: [tag], action: 'reject' })
+      }
+      if (kind === 'proxy' && fakeIp) {
+        ruleSets.push(local(fakeSlotTag(g)))
+        dnsRules.push(...fakeIpDnsRules({ rule_set: [fakeSlotTag(g)] }))
       }
       if (kind !== 'reject') {
         const dnsTag = slotTag(g, kind, true)
@@ -469,7 +565,27 @@ export function ruleSkeleton(
     { rule_set: [ZAPRET_DNS], server: ZAPRET_DNS_SERVER },
     { rule_set: [ZAPRET_DNS2], server: ZAPRET_DNS_SERVER2 }
   )
+  if (fakeIp) {
+    ruleSets.push(local(FAKEIP_FINAL))
+    dnsRules.push(...fakeIpDnsRules({ rule_set: [FAKEIP_FINAL] }))
+  }
   return { ruleSets, routeRules, dnsRules, outbounds }
+}
+
+/**
+ * DNS rules giving `match` fake addresses: A / AAAA from the fakeip server
+ * (AAAA stays empty: dns.strategy is ipv4_only), with a 1 s TTL — a fake
+ * address must not outlive the core in the caches of Windows / programs. The
+ * HTTPS record (Chrome asks for it next to A and waits for it) gets an empty
+ * answer at once instead of a lookup through the tunnel: its address hints
+ * would be the real ones and its ECH needs no help inside the VPN. Other
+ * types (MX, TXT, SRV…) fall through to the next rules.
+ */
+export function fakeIpDnsRules(match: Record<string, unknown>): Record<string, unknown>[] {
+  return [
+    { ...match, query_type: ['A', 'AAAA'], server: FAKEIP_SERVER, rewrite_ttl: FAKEIP_TTL },
+    { ...match, query_type: ['HTTPS'], action: 'predefined', rcode: 'NOERROR' }
+  ]
 }
 
 // ---------------------------------------------------------------------------

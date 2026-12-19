@@ -184,6 +184,12 @@ export interface AppSettings {
   pingTimeoutSec: number
   /** «Оформление» → «Новогоднее оформление» (0.7.6, see @shared/seasonal) */
   newYearDecor: NewYearMode
+  /**
+   * «Быстрый DNS (FakeIP)» (0.7.11, TUN only): sites that go through the VPN
+   * get an address at once instead of a lookup through the tunnel (configGen.ts
+   * fakeIpOn, rules/compile.ts). Off = the DNS of ≤0.7.10.
+   */
+  fastDns: boolean
 }
 
 /**

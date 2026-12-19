@@ -43,6 +43,7 @@ import { DirectFailures, type RawConnections } from './connections'
 import { LogFilter } from './logFilter'
 import { REALITY_ERROR_RE, RealityWatch } from './realityWatch'
 import {
+  fakeIpFinalFile,
   groupsFor,
   layoutRules,
   NO_ZAPRET,
@@ -317,6 +318,8 @@ export class SidecarManager {
   private labelMap: Record<string, string> = {}
   /** «Ускорение без VPN»: the zapret sets of the running core (changed without a restart) */
   private zapret: ZapretRouting = NO_ZAPRET
+  /** the user's rules let «Всё остальное» get fake addresses (RuleLayout.fakeFinal) */
+  private fakeFinal = false
   private programMap: Record<string, string[]> = {}
   /** «mode differs» already logged for this core mode → chosen mode */
   private modeWarned = ''
@@ -1308,7 +1311,11 @@ export class SidecarManager {
    * Writes the slot files that changed (+ the four zapret sets); `clean` =
    * fresh start (old files removed).
    */
-  private async writeRuleFiles(layout: Pick<RuleLayout, 'files'>, clean: boolean): Promise<number> {
+  private async writeRuleFiles(
+    layout: Pick<RuleLayout, 'files'> & { fakeFinal?: boolean },
+    clean: boolean
+  ): Promise<number> {
+    if (layout.fakeFinal !== undefined) this.fakeFinal = layout.fakeFinal
     if (clean) {
       this.written.clear()
       for (const f of await readdir(this.rulesDir).catch(() => [] as string[])) {
@@ -1316,7 +1323,13 @@ export class SidecarManager {
       }
     }
     let changed = 0
-    for (const [name, text] of Object.entries({ ...layout.files, ...zapretFiles(this.zapret) })) {
+    // cw-fk depends on the zapret sets too: written with them
+    const all = {
+      ...layout.files,
+      ...zapretFiles(this.zapret),
+      ...fakeIpFinalFile(this.fakeFinal, this.zapret)
+    }
+    for (const [name, text] of Object.entries(all)) {
       if (this.written.get(name) === text) continue
       await writeAtomic(join(this.rulesDir, name), text)
       this.written.set(name, text)

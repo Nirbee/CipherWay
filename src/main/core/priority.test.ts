@@ -3,6 +3,9 @@ import { describe, expect, it, vi } from 'vitest'
 import { CORE_PRIORITY, raiseCorePriority } from './priority'
 import { CORE_PROCESS_PS, brokerScript } from './broker'
 import { serviceBrokerScript } from './serviceScripts'
+import { DPI_ALL, LAN_EXE } from './coreNames'
+import { lanBrokerScript } from '../lan/lanBroker'
+import { dpiBrokerScript, type DpiHashes } from '../zapret/dpiBroker'
 
 describe('core process priority (a CPU-heavy game must not delay voice)', () => {
   it('«above normal», not «high»', () => {
@@ -46,6 +49,31 @@ describe('core process priority (a CPU-heavy game must not delay voice)', () => 
     })
     for (const s of [legacy, service]) {
       expect(s).toContain('ProcessPriorityClass]::AboveNormal')
+      expect(s).not.toMatch(/ProcessPriorityClass\]::(High|RealTime)/)
+    }
+  })
+
+  it('LAN (cipherway-lan) and zapret (cipherway-dpi) run «above normal» too, right after start', () => {
+    const sid = 'S-1-5-21-1111111111-2222222222-3333333333-1001'
+    const lan = lanBrokerScript({
+      sid,
+      userRunDir: 'C:\\run',
+      hashes: { [LAN_EXE]: 'a'.repeat(64), 'wintun.dll': 'b'.repeat(64) }
+    })
+    expect(lan).toMatch(
+      /\$d = Start-Process -FilePath \$Exe [^\n]+\n\s+\$null = \$d\.Handle\n(?:\s*#[^\n]*\n)?\s+try \{ \$d\.PriorityClass = \[Diagnostics\.ProcessPriorityClass\]::AboveNormal \} catch \{\}/
+    )
+    const dpi = dpiBrokerScript({
+      sid,
+      userRunDir: 'C:\\run',
+      appExe: 'C:\\app\\CipherWay VPN.exe',
+      hashes: Object.fromEntries(DPI_ALL.map((f, i) => [f, String(i).repeat(64)])) as DpiHashes
+    })
+    expect(dpi).toMatch(
+      /\$p = Start-Process -FilePath \$Exe [^\n]+\n\s+\$null = \$p\.Handle\n(?:\s*#[^\n]*\n)?\s+try \{ \$p\.PriorityClass = \[Diagnostics\.ProcessPriorityClass\]::AboveNormal \} catch \{\}/
+    )
+    for (const s of [lan, dpi]) {
+      expect(s.match(/ProcessPriorityClass\]::AboveNormal/g)).toHaveLength(1)
       expect(s).not.toMatch(/ProcessPriorityClass\]::(High|RealTime)/)
     }
   })

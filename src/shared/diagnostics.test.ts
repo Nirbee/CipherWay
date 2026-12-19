@@ -17,7 +17,8 @@ const settings: AppSettings = {
   tunService: true,
   pingMode: 'keepalive',
   pingTimeoutSec: 7,
-  newYearDecor: 'auto'
+  newYearDecor: 'auto',
+  fastDns: true
 }
 const logs: LogEntry[] = Array.from({ length: 500 }, (_, i) => ({
   ts: Date.UTC(2026, 10, 4, 12, 0, i % 60),

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
@@ -708,6 +708,77 @@ describe('«Лучший сервер (авто)»: member order by last latency
   })
 })
 
+describe('«Быстрый DNS (FakeIP)» (0.7.11)', () => {
+  type DnsRule = Record<string, unknown>
+  const dnsOf = (cfg: ReturnType<typeof singbox>) =>
+    cfg.dns as { servers: { type: string; tag: string }[]; rules: DnsRule[]; final: string }
+  const LAN_EXE = 'C:\\ProgramData\\CipherWay\\bin\\cipherway-lan.exe'
+
+  it('TUN: a fakeip server on 198.18.0.0/15 (IPv4 only: dns.strategy is ipv4_only)', () => {
+    const dns = dnsOf(singbox({ proxyMode: 'tun' }))
+    expect(dns.servers).toContainEqual({
+      type: 'fakeip',
+      tag: 'fakeip',
+      inet4_range: '198.18.0.0/15'
+    })
+    expect(JSON.stringify(dns)).not.toContain('inet6_range')
+    expect((singbox({ proxyMode: 'tun' }).dns as { strategy: string }).strategy).toBe('ipv4_only')
+    // the final server stays the real one (other query types, internal lookups)
+    expect(dns.final).toBe('remote')
+  })
+
+  it('order: node / subscription / LAN hosts and «Напрямую» real first, «Весь трафик» fake', () => {
+    const cfg = singbox(
+      { proxyMode: 'tun' },
+      { lan: { exePath: LAN_EXE }, directHosts: ['sub.example.com'] }
+    )
+    const rules = dnsOf(cfg).rules
+    expect(rules[0]).toMatchObject({ server: 'local' })
+    expect((rules[0].domain as string[]).sort()).toEqual(
+      ['hy.example.com', 'lan.cipherway.ru', 'nl.example.com', 'sub.example.com'].sort()
+    )
+    expect(rules[1]).toEqual({ clash_mode: 'Direct', server: 'local' })
+    // the LAN daemon: its traffic is direct — real addresses from the direct resolver
+    expect(rules[2]).toEqual({ process_path: [LAN_EXE], server: 'local' })
+    expect(rules.slice(3, 6)).toEqual([
+      { clash_mode: 'Global', query_type: ['A', 'AAAA'], server: 'fakeip', rewrite_ttl: 1 },
+      { clash_mode: 'Global', query_type: ['HTTPS'], action: 'predefined', rcode: 'NOERROR' },
+      { clash_mode: 'Global', server: 'remote' }
+    ])
+    // the slot rules have their FakeIP sets, the last word is cw-fk
+    expect(rules.at(-2)).toMatchObject({ rule_set: ['cw-fk'], server: 'fakeip' })
+    expect(cfg.route.rule_set?.map((r) => r.tag)).toContain('cw-fk')
+  })
+
+  it('every fake answer lives 1 s (nothing stale in Windows after the VPN is off)', () => {
+    for (const r of dnsOf(singbox({ proxyMode: 'tun' })).rules)
+      if (r.server === 'fakeip') expect(r.rewrite_ttl).toBe(1)
+  })
+
+  it('the route rules are the same with and without it', () => {
+    const on = singbox({ proxyMode: 'tun' })
+    const off = singbox({ proxyMode: 'tun', fastDns: false })
+    expect(on.route.rules).toEqual(off.route.rules)
+    expect(on.inbounds).toEqual(off.inbounds)
+    expect(on.outbounds).toEqual(off.outbounds)
+  })
+
+  it('switched off, or the system-proxy mode: the DNS of 0.7.10, no fakeip at all', () => {
+    for (const cfg of [
+      singbox({ proxyMode: 'tun', fastDns: false }, { lan: { exePath: LAN_EXE } }),
+      singbox({ proxyMode: 'system' }, { lan: { exePath: LAN_EXE } })
+    ]) {
+      const json = JSON.stringify(cfg)
+      expect(json).not.toMatch(/fakeip|198\.18\.|-pf"|cw-fk|predefined|rewrite_ttl/)
+      expect(dnsOf(cfg).rules.some((r) => 'process_path' in r)).toBe(false)
+    }
+  })
+
+  it('no cache_file even with it: no store of the previous run (mode / selectors would come back)', () => {
+    expect(JSON.stringify(singbox({ proxyMode: 'tun' }))).not.toMatch(/cache_file|store_fakeip/)
+  })
+})
+
 // --- validate against the real binaries when they are downloaded ----------
 
 const BIN = resolve(__dirname, '../../../resources/bin')
@@ -829,6 +900,36 @@ describe('real core validation', () => {
       }
     )
   }
+
+  it.skipIf(!existsSync(SINGBOX))(
+    'sing-box check accepts «Быстрый DNS» with filled FakeIP sets (0.7.11)',
+    () => {
+      const rules: RulesConfig = {
+        defaultBehavior: 'proxy',
+        rules: [
+          { id: 'a', enabled: true, conditionType: 'Domain', value: 'bank.ru', action: 'DIRECT' },
+          { id: 'b', enabled: true, conditionType: 'DomainSuffix', value: 'b.com', action: 'PROXY' }
+        ]
+      }
+      const slots = writeSlots(rules, 'slots-fakeip')
+      expect(readFileSync(join(slots.dir, 'cw-fk.json'), 'utf8')).toContain('domain_regex')
+      expect(readFileSync(join(slots.dir, 'cw-0-pf.json'), 'utf8')).toContain('b.com')
+      for (const routingMode of ['rule', 'global'] as const) {
+        const file = join(tmp, `sing-box-fakeip-${routingMode}.json`)
+        const cfg = singbox(
+          { proxyMode: 'tun', routingMode },
+          {
+            serverIps: SERVER_IPS,
+            lan: { exePath: 'C:\\ProgramData\\CipherWay\\bin\\cipherway-lan.exe' },
+            slots
+          }
+        )
+        expect(JSON.stringify(cfg.dns)).toContain('"fakeip"')
+        writeFileSync(file, JSON.stringify(cfg, null, 2))
+        check(SINGBOX, ['check', '-c', file])
+      }
+    }
+  )
 
   it.skipIf(!existsSync(SINGBOX))('sing-box check accepts the IPv4-only TUN config (0.4.6)', () => {
     const file = join(tmp, 'sing-box-tun-ipv4.json')

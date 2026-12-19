@@ -1069,6 +1069,8 @@ describe.skipIf(!enabled)('SidecarManager with real cores', () => {
           logFile: f('sing-box.log'),
           xrayPorts: { ob_live: 27_499 },
           serverIps: { 'hy.example.com': ['198.51.100.8', '2001:db8::8'] },
+          // LAN on: process_path in a route rule and (FakeIP, 0.7.11) in a DNS rule
+          lan: { exePath: 'C:\\ProgramData\\CipherWay\\bin\\cipherway-lan.exe' },
           ipv4Only
         })
         expect((cfg.inbounds[0] as { address?: string[] }).address).toHaveLength(ipv4Only ? 1 : 2)
@@ -1087,9 +1089,12 @@ describe.skipIf(!enabled)('SidecarManager with real cores', () => {
           )
           expect(st?.error ?? '').toBe('')
           expect(st?.status).toBe('running')
+          // 5 per group + the FakeIP set of P (0.7.11), + cw-fk
           expect(readdirSync(join(home, 'rules')).filter((n) => n.startsWith('cw-'))).toHaveLength(
-            groups * 5
+            groups * 6 + 1
           )
+          // «Быстрый DNS» is in it (the broker lets fakeip and the LAN DNS rule through)
+          expect(JSON.stringify(cfg.dns)).toContain('"fakeip"')
         } finally {
           ctl({ ...c, cmd: 'stop' })
           await waitFor(

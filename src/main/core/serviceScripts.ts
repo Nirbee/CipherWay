@@ -45,6 +45,15 @@ import { CORE_EXE, DPI_ALL, DPI_EXE, LAN_EXE, LEGACY_EXES, TUN_INTERFACE } from 
 
 export const SYSTEM_SID = 'S-1-5-18'
 
+/**
+ * Config fields the TUN broker lets through although their names look like a
+ * file / key / path ($Forbidden): matchers and plain values only. A rule-set's
+ * path is checked on its own (inside the protected rules folder).
+ *  - route / dns rules: process_path (LAN daemon; DNS: «Быстрый DNS», 0.7.11)
+ */
+export const SERVICE_ALLOWED_FIELDS =
+  '^\\.(route\\.(rule_set\\[[0-9]+\\]\\.path|rules\\[[0-9]+\\]\\.process_path)|dns\\.rules\\[[0-9]+\\]\\.process_path)\\z'
+
 export interface BrokerHashes {
   [CORE_EXE]: string
   'wintun.dll': string
@@ -209,8 +218,10 @@ $Hashes = @{ ${psQuote(CORE_EXE)} = ${psQuote(p.hashes[CORE_EXE])}; 'wintun.dll'
 $Utf8 = New-Object System.Text.UTF8Encoding($false)
 $NameRe = '^cw-[0-9a-z-]{1,40}\\.json\\z'
 $Forbidden = '(?i)(path|file|dir|_ui|download|certificate|key|script|command|exec|acme|cache|store|platform)'
+# the only fields with such names that are allowed: matchers / plain values, never a file of the core
+$Allowed = ${psQuote(SERVICE_ALLOWED_FIELDS)}
 $OkOut = @('direct', 'socks', 'hysteria2', 'vmess', 'selector', 'urltest')
-$OkDns = @('https', 'udp', 'tcp', 'tls', 'local')
+$OkDns = @('https', 'udp', 'tcp', 'tls', 'local', 'fakeip')
 
 $State = @{ session = ''; status = 'starting'; restart = 0; rules = 0; corePid = 0; exitCode = $null; uptimeMs = $null; stderr = ''; stopReason = ''; error = ''; brokerPid = $PID; ts = 0 }
 ${BROKER_HELPERS_PS}
@@ -219,7 +230,7 @@ function Test-Keys($node, [string]$where) {
   if ($node -is [System.Management.Automation.PSCustomObject]) {
     foreach ($q in $node.PSObject.Properties) {
       $w = $where + '.' + $q.Name
-      if ($q.Name -match $Forbidden -and $w -notmatch '^\\.route\\.(rule_set\\[[0-9]+\\]\\.path|rules\\[[0-9]+\\]\\.process_path)\\z') { throw ('cw-config запрещённое поле ' + (Safe $w)) }
+      if ($q.Name -match $Forbidden -and $w -notmatch $Allowed) { throw ('cw-config запрещённое поле ' + (Safe $w)) }
       Test-Keys $q.Value $w
     }
   } elseif ($node -is [array]) {

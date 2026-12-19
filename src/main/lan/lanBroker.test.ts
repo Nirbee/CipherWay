@@ -230,7 +230,8 @@ describe('the TUN broker still accepts the VPN config with the LAN rules', () =>
       lan: { exePath: 'C:\\ProgramData\\CipherWay\\bin\\cipherway-lan.exe' }
     })
     // the broker's own exceptions, taken from the script itself
-    const src = /\$w -notmatch '([^']*)'\)/.exec(tunBroker)?.[1]
+    expect(tunBroker).toContain('$w -notmatch $Allowed')
+    const src = /\$Allowed = '([^']*)'/.exec(tunBroker)?.[1]
     expect(src).toBeTruthy()
     // .NET \z (the very end) = JS $ without the m flag
     const allowed = new RegExp(src!.replace(/\\z$/, '$'))
@@ -238,6 +239,10 @@ describe('the TUN broker still accepts the VPN config with the LAN rules', () =>
     expect(allowed.test('.route.rule_set[3].path')).toBe(true)
     expect(allowed.test('.log.path')).toBe(false)
     expect(allowed.test('.route.rules[0].process_path_regex')).toBe(false)
+    // «Быстрый DNS» (0.7.11): the LAN daemon's DNS rule — a matcher, never a file
+    expect(allowed.test('.dns.rules[2].process_path')).toBe(true)
+    expect(allowed.test('.dns.servers[0].path')).toBe(false)
+    expect(JSON.stringify(cfg.dns)).toContain('"process_path"')
     const bad: string[] = []
     const walk = (node: unknown, where: string): void => {
       if (Array.isArray(node)) node.forEach((x, i) => walk(x, `${where}[${i}]`))

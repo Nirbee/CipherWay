@@ -98,10 +98,20 @@ export function SettingsPage() {
             />
           </div>
           {settings.proxyMode === 'tun' && <TunServiceControls enabled={settings.tunService} />}
+          {settings.proxyMode === 'tun' && (
+            <Row
+              label="Быстрый DNS (FakeIP)"
+              hint="Сайты, которые идут через VPN, открываются быстрее: адрес выдаётся сразу, без запроса через сервер. Если какая-то программа перестала работать в режиме TUN — выключите. Применится при следующем подключении."
+            >
+              <Toggle
+                checked={settings.fastDns !== false}
+                onChange={(v) => void save({ fastDns: v })}
+              />
+            </Row>
+          )}
         </Section>
 
         <PingSection settings={settings} save={save} />
-
 
         <Section title="Запуск">
           <Row

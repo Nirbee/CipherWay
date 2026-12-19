@@ -75,7 +75,8 @@ export const TEST_SETTINGS: AppSettings = {
   tunService: true,
   pingMode: 'keepalive',
   pingTimeoutSec: 7,
-  newYearDecor: 'auto'
+  newYearDecor: 'auto',
+  fastDns: true
 }
 
 export const TEST_RULES: RulesConfig = {

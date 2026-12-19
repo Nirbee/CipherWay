@@ -3,9 +3,12 @@ import type { OutboundConfig, RoutingRule, RulesConfig } from '@shared/types'
 import {
   domainOnly,
   escapeRegex,
+  FAKEIP_FINAL,
+  fakeIpFinalFile,
   geoTag,
   groupsFor,
   layoutRules,
+  needsRealTarget,
   normalizeCidr,
   NO_ZAPRET,
   planRules,
@@ -216,8 +219,9 @@ describe('layoutRules: runs → slots D0 P0 X0 D1 …, first match wins', () => 
     })
     // «Подключения» names the matched program of a run (0.4.5)
     expect(l.programs).toEqual({ 'cw-0-p': ['Telegram.exe'] })
-    // every slot has its files (5 per group), every file is a rule-set the broker accepts
-    expect(Object.keys(l.files)).toHaveLength(8 * 5)
+    // every slot has its files (5 per group + the FakeIP set of P), + cw-fk;
+    // every file is a rule-set the broker accepts
+    expect(Object.keys(l.files)).toHaveLength(8 * 6 + 1)
     for (const t of Object.values(l.files)) expect(t.startsWith('{"version":3,')).toBe(true)
   })
 
@@ -363,7 +367,7 @@ describe('zapret sets («Ускорение без VPN», 0.7.0)', () => {
     ])
   })
 
-  it('names pass the TUN broker\'s file-name check', () => {
+  it("names pass the TUN broker's file-name check", () => {
     for (const name of Object.keys(zapretFiles())) {
       expect(name).toMatch(/^cw-[0-9a-z-]{1,40}\.json$/)
     }
@@ -379,5 +383,158 @@ describe('helpers', () => {
     expect(portMatcher('9-1')).toBeNull()
     expect(normalizeCidr('::1')).toBe('::1/128')
     expect(normalizeCidr('10.0.0.0/8')).toBe('10.0.0.0/8')
+  })
+})
+
+describe('«Быстрый DNS (FakeIP)»: only where the route does not need the real address (0.7.11)', () => {
+  const GEO = new Map<string, HeadlessRule[]>([
+    ['geoip-ru', [{ ip_cidr: ['5.0.0.0/8'] }]],
+    ['geosite-category-ru', [{ domain_suffix: ['ru'] }]],
+    ['geosite-youtube', [{ domain_suffix: ['youtube.com'] }]],
+    ['geosite-category-ads-all', [{ domain_suffix: ['ads.example'] }]]
+  ])
+  const layout = (c: RulesConfig) => {
+    const plan = planRules(c, outbounds)
+    return layoutRules(plan, groupsFor(plan), GEO)!
+  }
+  const set = (l: { files: Record<string, string> }, tag: string) =>
+    JSON.parse(l.files[`${tag}.json`]).rules as HeadlessRule[]
+  const ANY = [{ domain_regex: ['.'] }]
+
+  it('what needs the real target: addresses and programs; domains / ports do not', () => {
+    expect(needsRealTarget({ ip_cidr: ['1.2.3.0/24'] })).toBe(true)
+    expect(needsRealTarget({ process_path_regex: ['(?i)steam.exe$'] })).toBe(true)
+    expect(needsRealTarget({ ip_is_private: true })).toBe(true)
+    expect(needsRealTarget({ domain_suffix: ['a.com'], port: [443] })).toBe(false)
+    expect(needsRealTarget({ ip_cidr: [] })).toBe(false)
+    expect(
+      needsRealTarget({
+        type: 'logical',
+        mode: 'and',
+        rules: [{ domain: ['a.com'] }, { ip_cidr: ['1.1.1.1/32'], invert: true }]
+      })
+    ).toBe(true)
+  })
+
+  it('the default rules (GeoIP ru → напрямую at the top): no fake addresses in «По правилам»', () => {
+    const l = layout({
+      defaultBehavior: 'auto',
+      rules: [
+        rule('GeoSite', 'category-ads-all', 'REJECT'),
+        rule('GeoIP', 'ru', 'DIRECT'),
+        rule('GeoSite', 'yandex', 'DIRECT'),
+        rule('GeoIP', 'telegram', 'PROXY'),
+        rule('ProcessName', 'firefox.exe', 'PROXY')
+      ]
+    })
+    expect(l.fakeFinal).toBe(false)
+    expect(set(l, FAKEIP_FINAL)).toEqual([])
+    for (const [name, text] of Object.entries(l.files))
+      if (name.endsWith('-pf.json')) expect(text).toBe('{"version":3,"rules":[]}')
+  })
+
+  it('«Авто: Россия напрямую» needs the real address of everything else: no cw-fk', () => {
+    const l = layout(cfg([rule('GeoSite', 'youtube', 'PROXY')], 'auto'))
+    // the VPN domains come before geoip-ru: they may
+    expect(set(l, 'cw-0-pf')).toEqual([{ domain_suffix: ['youtube.com'] }])
+    expect(l.fakeFinal).toBe(false)
+  })
+
+  it('domains only, all else via the VPN: the VPN domains and everything else get them', () => {
+    const l = layout(
+      cfg([rule('Domain', 'bank.ru', 'DIRECT'), rule('DomainSuffix', 'b.com', 'PROXY')])
+    )
+    expect(set(l, 'cw-0-pf')).toEqual([{ domain_suffix: ['b.com'] }])
+    expect(l.fakeFinal).toBe(true)
+    expect(set(l, FAKEIP_FINAL)).toEqual(ANY)
+    // the direct domains never: their DNS rule (cw-0-dn → local) comes first
+    expect(set(l, 'cw-0-dn')).toEqual([{ domain: ['bank.ru'] }])
+  })
+
+  it('an address / program rule before them with another way: those domains keep real DNS', () => {
+    for (const first of [
+      rule('IPCIDR', '203.0.113.0/24', 'DIRECT'),
+      rule('ProcessName', 'steam.exe', 'DIRECT'),
+      rule('GeoIP', 'telegram', 'Backup'),
+      rule('IPCIDR', '203.0.113.0/24', 'REJECT')
+    ]) {
+      const l = layout(cfg([first, rule('DomainSuffix', 'b.com', 'PROXY')]))
+      const pf = Object.entries(l.files).filter(([k]) => k.endsWith('-pf.json'))
+      for (const [, text] of pf) expect(text).toBe('{"version":3,"rules":[]}')
+      expect(l.fakeFinal).toBe(false)
+    }
+  })
+
+  it('… with the same way (through the VPN): no difference, they still may', () => {
+    const l = layout(
+      cfg([
+        rule('GeoIP', 'telegram', 'PROXY'),
+        rule('Domain', 'bank.ru', 'DIRECT'),
+        rule('DomainSuffix', 'b.com', 'PROXY')
+      ])
+    )
+    expect(set(l, 'cw-1-pf')).toEqual([{ domain_suffix: ['b.com'] }])
+    expect(l.fakeFinal).toBe(true)
+  })
+
+  it('an address rule AFTER the VPN domains does not matter for them (first match wins)', () => {
+    const l = layout(
+      cfg([rule('DomainSuffix', 'b.com', 'PROXY'), rule('IPCIDR', '203.0.113.0/24', 'DIRECT')])
+    )
+    expect(set(l, 'cw-0-pf')).toEqual([{ domain_suffix: ['b.com'] }])
+    expect(l.fakeFinal).toBe(false)
+  })
+
+  it('«Всё остальное» напрямую: never', () => {
+    const l = layout(cfg([rule('DomainSuffix', 'b.com', 'PROXY')], 'direct'))
+    expect(set(l, 'cw-0-pf')).toEqual([{ domain_suffix: ['b.com'] }])
+    expect(l.fakeFinal).toBe(false)
+    expect(set(l, FAKEIP_FINAL)).toEqual([])
+  })
+
+  it('cw-fk: off while zapret sends addresses / programs direct, on with domains only', () => {
+    const empty = '{"version":3,"rules":[]}'
+    expect(fakeIpFinalFile(false)).toEqual({ 'cw-fk.json': empty })
+    expect(fakeIpFinalFile(true)).toEqual({
+      'cw-fk.json': JSON.stringify({ version: 3, rules: ANY })
+    })
+    const z = (direct: HeadlessRule[]) => ({ direct, proxy: [], dns: 'primary' as const })
+    expect(fakeIpFinalFile(true, z([{ domain_suffix: ['youtube.com'] }]))['cw-fk.json']).not.toBe(
+      empty
+    )
+    expect(fakeIpFinalFile(true, z([{ ip_cidr: ['162.159.128.0/20'] }]))['cw-fk.json']).toBe(empty)
+  })
+
+  it('skeleton: pf before pn of the same group, cw-fk after zapret; A/AAAA fake, HTTPS empty', () => {
+    const sk = ruleSkeleton(1, 'C:\\r', ['ob_a'], {}, { fakeIp: true })
+    const fake = (tag: string) => [
+      { rule_set: [tag], query_type: ['A', 'AAAA'], server: 'fakeip', rewrite_ttl: 1 },
+      { rule_set: [tag], query_type: ['HTTPS'], action: 'predefined', rcode: 'NOERROR' }
+    ]
+    expect(sk.dnsRules).toEqual([
+      { rule_set: ['cw-0-dn'], server: 'local' },
+      ...fake('cw-0-pf'),
+      { rule_set: ['cw-0-pn'], server: 'remote' },
+      { rule_set: ['cw-z-dn'], server: 'zapret-dns' },
+      { rule_set: ['cw-z-dn2'], server: 'zapret-dns2' },
+      ...fake('cw-fk')
+    ])
+    expect(sk.ruleSets.map((r) => r.tag)).toEqual([
+      'cw-0-d',
+      'cw-0-dn',
+      'cw-0-p',
+      'cw-0-pf',
+      'cw-0-pn',
+      'cw-0-x',
+      'cw-z-d',
+      'cw-z-p',
+      'cw-z-dn',
+      'cw-z-dn2',
+      'cw-fk'
+    ])
+    // the route rules do not change
+    expect(sk.routeRules).toEqual(ruleSkeleton(1, 'C:\\r', ['ob_a'], {}).routeRules)
+    // off: not a word of it
+    expect(JSON.stringify(ruleSkeleton(1, 'C:\\r', ['ob_a'], {}))).not.toMatch(/fakeip|-pf|cw-fk/)
   })
 })

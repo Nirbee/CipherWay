@@ -37,6 +37,7 @@ export function buildDiagnostics(d: DiagnosticsInput, maxChars = Infinity, maxLi
         tunService: s.tunService,
         pingMode: s.pingMode,
         pingTimeoutSec: s.pingTimeoutSec,
+        fastDns: s.fastDns,
         supportUrl: s.supportUrl ? 'задана' : ''
       }
     : null

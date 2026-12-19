@@ -63,7 +63,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   tunService: true,
   pingMode: DEFAULT_PING_MODE,
   pingTimeoutSec: DEFAULT_PING_TIMEOUT_S,
-  newYearDecor: DEFAULT_NEW_YEAR_MODE
+  newYearDecor: DEFAULT_NEW_YEAR_MODE,
+  fastDns: true
 }
 
 export const DEFAULT_RULES: RulesConfig = {

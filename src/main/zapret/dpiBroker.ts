@@ -937,6 +937,8 @@ function Start-Dpi($l, $nic) {
   Rotate $ErrF
   $p = Start-Process -FilePath $Exe -ArgumentList (Build-Args $l $nic.idx) -WorkingDirectory $DpiBin -NoNewWindow -PassThru -RedirectStandardOutput $OutF -RedirectStandardError $ErrF
   $null = $p.Handle
+  # «above normal» like the cores: every packet it diverts waits for it (core/priority.ts)
+  try { $p.PriorityClass = [Diagnostics.ProcessPriorityClass]::AboveNormal } catch {}
   $State.dpiPid = $p.Id
   $State.wait = ''
   Note ('zapret запущен: стратегия ' + $l.strategy + ', адаптер ' + $nic.name + ' (' + $nic.idx + '), pid ' + $p.Id)
