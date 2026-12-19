@@ -38,6 +38,7 @@ import { keepaliveMs, tcpPing, type SocksTarget } from './latency'
 import { hasTunAdapter, type CoreExit } from './broker'
 import { LegacyLauncher, TunService, type LauncherPaths, type TunLauncher } from './tunService'
 import { writeAtomic } from './atomicFile'
+import { raiseCorePriority } from './priority'
 import { DirectFailures, type RawConnections } from './connections'
 import { LogFilter } from './logFilter'
 import { REALITY_ERROR_RE, RealityWatch } from './realityWatch'
@@ -1085,6 +1086,8 @@ export class SidecarManager {
       windowsHide: true
     })
     this.xray = proc
+    // every packet of every program passes it: a CPU-heavy game must not delay it (priority.ts)
+    raiseCorePriority(proc.pid)
     let exited = false
     let rest = ''
     const onData = (d: Buffer): void => {
@@ -1186,6 +1189,7 @@ export class SidecarManager {
       windowsHide: true
     })
     this.child = proc
+    raiseCorePriority(proc.pid)
     proc.on('error', (err) =>
       this.log('error', 'singbox', `Не удалось запустить ядро: ${err.message}`)
     )

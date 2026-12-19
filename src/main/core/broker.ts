@@ -54,6 +54,8 @@ export function psQuote(s: string): string {
  * full pipe, no PowerShell callback on a foreign thread) and reads what it left.
  * `.ReadToEndAsync()` holds the text in memory: sing-box writes its log to
  * log.output, the pipes only ever get a FATAL / panic.
+ * The core runs «above normal»: a CPU-heavy game must not delay the packets of
+ * Discord & co. at every hop (priority.ts); a refusal is not fatal.
  * Expects $CoreExe, $CoreArgs, $CoreDir and Now-Ms; sets $script:CoreStarted.
  */
 export const CORE_PROCESS_PS = `
@@ -69,6 +71,7 @@ function Start-CoreProcess {
   $psi.StandardErrorEncoding = New-Object System.Text.UTF8Encoding($false)
   $psi.StandardOutputEncoding = New-Object System.Text.UTF8Encoding($false)
   $c = [Diagnostics.Process]::Start($psi)
+  try { $c.PriorityClass = [Diagnostics.ProcessPriorityClass]::AboveNormal } catch {}
   $script:ErrTask = $c.StandardError.ReadToEndAsync()
   $script:OutTask = $c.StandardOutput.ReadToEndAsync()
   $script:CoreStarted = Now-Ms
