@@ -3,6 +3,7 @@ import {
   hasInterfaceIpv6,
   ipv6Status,
   isIpv6TunError,
+  onLinkIpv6,
   parseDisabledComponents,
   shouldRetryIpv4Only
 } from './ipv6'
@@ -100,5 +101,24 @@ describe('IPv6 in Windows (0.4.6)', () => {
       })
     ).toBe(false)
     expect(shouldRetryIpv4Only([], { tun: true, ipv4Only: false })).toBe(false)
+  })
+})
+
+describe('onLinkIpv6 (0.7.13)', () => {
+  it('subnets of the adapters; no IPv4, loopback, link-local or single addresses', () => {
+    const v6 = (cidr: string | null) => ({ family: 'IPv6', internal: false, cidr })
+    expect(
+      onLinkIpv6({
+        'Radmin VPN': [v6('fdfd::1ae9:d307/64'), v6('fe80::322e:3943:23a8:1459/64')],
+        Ethernet: [
+          v6('2001:db8:1::5/64'),
+          v6('2001:db8:1::77/128'),
+          v6(null),
+          { family: 'IPv4', internal: false, cidr: '192.168.5.74/24' }
+        ],
+        Loopback: [{ family: 'IPv6', internal: true, cidr: '::1/128' }]
+      })
+    ).toEqual(['fdfd::1ae9:d307/64', '2001:db8:1::5/64'])
+    expect(onLinkIpv6({})).toEqual([])
   })
 })

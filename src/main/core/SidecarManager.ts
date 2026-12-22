@@ -57,7 +57,7 @@ import { GeoCache } from '../rules/geo'
 import { findFreePort } from '../system/ports'
 import { disableSystemProxy, enableSystemProxy } from '../system/proxy'
 import { allIps, resolveServers, toExcludeCidrs, type ServerIps } from '../system/resolve'
-import { detectIpv6, shouldRetryIpv4Only, type Ipv6Status } from '../system/ipv6'
+import { detectIpv6, onLinkIpv6, shouldRetryIpv4Only, type Ipv6Status } from '../system/ipv6'
 import type { AdapterGateLike } from './adapterGate'
 
 type LogFn = (entry: LogEntry) => void
@@ -693,7 +693,8 @@ export class SidecarManager {
         latencies: { ...(p.latencies ?? {}), ...this.recentPings },
         directHosts: p.directHosts,
         ...(p.lan ? { lan: p.lan } : {}),
-        ...(ipv4Only ? { ipv4Only: true } : {})
+        ...(ipv4Only ? { ipv4Only: true } : {}),
+        ...(tun ? { onLink6: onLinkIpv6(networkInterfaces()) } : {})
       }
       await this.writeCoreConfig()
 

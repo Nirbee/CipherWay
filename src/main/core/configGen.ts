@@ -27,9 +27,6 @@ export { TUN_INTERFACE }
 export const TUN_ADDRESS4 = '172.19.0.1'
 /** the TUN's IPv6 half — left out when IPv6 is off in Windows (GenParams.ipv4Only) */
 export const TUN_PREFIX6 = 'fdfe:dcba:9876::1/126'
-/** the subnets those two addresses span (TUN_SUBNET_RULES) */
-export const TUN_NET4 = '172.19.0.0/30'
-export const TUN_NET6 = 'fdfe:dcba:9876::/126'
 
 export interface SlotParams {
   /** number of slot groups (rules/compile.ts groupsFor) */
@@ -70,6 +67,8 @@ export interface GenParams {
    * would die on «set ipv6 address: Element not found» (system/ipv6.ts, 0.4.6)
    */
   ipv4Only?: boolean
+  /** TUN: IPv6 subnets of this PC's adapters (system/ipv6.ts onLinkIpv6) — local6Rule */
+  onLink6?: string[]
   /** «LAN» is switched on: its bypass rules (lanRules) go into the config */
   lan?: LanBypass
 }
@@ -279,22 +278,29 @@ export function lanRules(lan: LanBypass, tun = false): SbRouteRule[] {
   ]
 }
 
+/** IPv6 ranges that never leave a local network: ULA and the old site-local one */
+export const LOCAL_CIDR6 = ['fc00::/7', 'fec0::/10']
+
 /**
- * The TUN's own subnet (172.19.0.0/30, fdfe:dcba:9876::/126): nothing lives there
- * but our DNS on the «gateway» address (.2 / ::2). Everything else sent to it is
- * rejected — «direct» would loop (0.7.12). For Windows .2 / ::2 is the default
- * gateway, so programs that ask the router to open a port write to it. sing-box
- * binds a direct socket to the interface that OWNS the destination address
- * (AutoDetectInterfaceFunc → ByAddr), here the TUN itself: the packet comes back
- * as a new session with a new source port, for ever. Seen on a user's PC: ~5000
+ * TUN: IPv6 of a local network must not go «direct» — it loops (0.7.13).
+ * Windows sends a local neighbour's packet straight to its adapter; only when
+ * the neighbour does not answer it falls back to ::/0, i.e. to our TUN. sing-box
+ * then binds the «direct» socket to the adapter that OWNS the destination's
+ * subnet (AutoDetectInterfaceFunc → ByAddr), but with the weak-host send Windows
+ * uses for IPv6 the packet takes ::/0 again — back into the TUN as a new session
+ * with a new source port, for ever. One packet is enough: seen on a user's PC
+ * with Radmin VPN (its fdfd::/64, a game looking for its partner) — thousands of
  * packets/s in the TUN with ~20/s on the network card, all 1024 UDP sessions
- * replaced every 3 s, two CPU cores busy — and 500 ms in Discord until reconnect.
- * Before lanRules: the LAN daemon asks the gateway for ports too, and goes direct.
+ * replaced every few seconds, two CPU cores busy, 500 ms in Discord until the
+ * VPN was reconnected. Such a neighbour is unreachable anyway: reject.
+ *
+ * `onLink6`: the subnets of this PC's adapters at the start (a dead neighbour in
+ * a public /64 loops the same way). After lanRules (the LAN daemon has its own
+ * range) and hijack-dns (adapters without a DNS ask fec0:0:0:ffff::1).
  */
-export const TUN_SUBNET_RULES: SbRouteRule[] = [
-  { ip_cidr: [TUN_NET4, TUN_NET6], port: [53], action: 'hijack-dns' },
-  { ip_cidr: [TUN_NET4, TUN_NET6], action: 'reject' }
-]
+export function local6Rule(onLink6: string[] = []): SbRouteRule {
+  return { ip_cidr: [...new Set([...LOCAL_CIDR6, ...onLink6])], action: 'reject' }
+}
 
 function inbounds(p: GenParams): SbInbound[] {
   if (p.settings.proxyMode === 'tun') {
@@ -441,15 +447,16 @@ export function generateSingboxConfig(p: GenParams): SbConfig {
       { type: 'direct', tag: TAG_DIRECT }
     ],
     route: {
-      // xray loop guard and the TUN's own subnet first, then sniff (protocol /
-      // domain detection), hijack DNS in TUN mode, the routing-mode switch, then
+      // xray loop guard first, then sniff (protocol/domain detection), hijack
+      // DNS and the local IPv6 guard in TUN mode, the routing-mode switch, then
       // the user's rules in their slots (first match wins).
       rules: [
         ...loopGuard,
-        ...(tun ? TUN_SUBNET_RULES : []),
         ...(p.lan ? lanRules(p.lan, tun) : []),
         { action: 'sniff' },
-        ...(tun ? [{ protocol: ['dns'], action: 'hijack-dns' as const }] : []),
+        ...(tun
+          ? [{ protocol: ['dns'], action: 'hijack-dns' as const }, local6Rule(p.onLink6)]
+          : []),
         ...directRules,
         ...MODE_RULES,
         ...slots.routeRules,

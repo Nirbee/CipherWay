@@ -47,6 +47,24 @@ export function hasInterfaceIpv6(ifaces: Ifaces): boolean {
   )
 }
 
+/**
+ * IPv6 subnets of this PC's adapters (`2001:db8:1::5/64` as Windows gives it), for
+ * the loop guard of the TUN config (configGen.ts local6Rule). Link-local never
+ * reaches the TUN; a /128 or an unreadable prefix says nothing about a subnet.
+ */
+export function onLinkIpv6(
+  ifaces: Record<string, { family: string | number; internal: boolean; cidr?: string | null }[] | undefined>
+): string[] {
+  const out = new Set<string>()
+  for (const a of Object.values(ifaces).flatMap((l) => l ?? [])) {
+    if (a.internal || (a.family !== 'IPv6' && a.family !== 6) || !a.cidr) continue
+    const bits = Number(a.cidr.split('/')[1])
+    if (/^fe[89ab]/i.test(a.cidr) || !(bits >= 32 && bits < 128)) continue
+    out.add(a.cidr)
+  }
+  return [...out]
+}
+
 /** The decision itself (pure, see the header). */
 export function ipv6Status(disabledComponents: number | null, ifaces: Ifaces): Ipv6Status {
   if (disabledComponents !== null && (disabledComponents & IPV6_OFF_NONTUNNEL) !== 0) {
