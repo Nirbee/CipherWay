@@ -14,6 +14,8 @@ import {
   groupOutbounds,
   orderByLatency,
   serverDomains,
+  TUN_NET4,
+  TUN_NET6,
   TUN_PREFIX6,
   type GenParams
 } from './configGen'
@@ -234,6 +236,32 @@ describe('generateSingboxConfig with xray bridges', () => {
     })
     expect(cfg.route.auto_detect_interface).toBe(true)
     expect(cfg.inbounds[0]).toMatchObject({ type: 'tun', auto_route: true, strict_route: true })
+  })
+
+  // 0.7.12: one packet to the TUN's «gateway» sent «direct» came back into the TUN for ever
+  it('TUN mode: its own subnet is never «direct» — DNS is answered, the rest rejected', () => {
+    for (const routingMode of ['rule', 'global', 'direct'] as const) {
+      const lan = { exePath: 'C:\\app\\cipherway-lan.exe' }
+      for (const extra of [{}, { lan }]) {
+        const rules = singbox({ proxyMode: 'tun', routingMode }, extra).route.rules
+        const net = [TUN_NET4, TUN_NET6]
+        expect(rules.slice(1, 3)).toEqual([
+          { ip_cidr: net, port: [53], action: 'hijack-dns' },
+          { ip_cidr: net, action: 'reject' }
+        ])
+        // before every rule that sends anything «direct», but xray's own loop guard
+        expect(rules.findIndex((r, i) => i > 0 && r.outbound === 'direct')).toBeGreaterThan(2)
+      }
+    }
+    expect(JSON.stringify(singbox().route.rules)).not.toContain(TUN_NET4)
+  })
+
+  it('the guarded subnets are the ones the TUN addresses span', () => {
+    const tun = singbox({ proxyMode: 'tun' }).inbounds[0] as { address?: string[] }
+    expect(tun.address).toEqual([
+      TUN_NET4.replace('.0/30', '.1/30'),
+      TUN_NET6.replace('::/126', '::1/126')
+    ])
   })
 
   it('system mode: no process rule for xray (its traffic never enters sing-box)', () => {
@@ -565,8 +593,9 @@ describe('LAN next to the VPN (0.5.0)', () => {
       it(`${proxyMode}/${routingMode}: LAN on — the daemon (by full path) and the LAN go direct first`, () => {
         const cfg = singbox({ proxyMode, routingMode }, { serverIps: SERVER_IPS, lan: LAN })
         const rules = cfg.route.rules
-        // TUN: after the xray loop guard and the daemon's own DNS (hijacked, see below)
-        const at = proxyMode === 'tun' ? 2 : 0
+        // TUN: after the xray loop guard, the TUN's own subnet (2 rules) and the
+        // daemon's own DNS (hijacked, see below)
+        const at = proxyMode === 'tun' ? 4 : 0
         expect(rules.slice(at, at + 2)).toEqual(LAN_HEAD)
         // before sniff, hijack-dns and the routing-mode switch («Весь трафик» too)
         const sniff = rules.findIndex((r) => r.action === 'sniff')
@@ -599,7 +628,7 @@ describe('LAN next to the VPN (0.5.0)', () => {
     const dns = rules.findIndex((r) => r.action === 'hijack-dns' && r.process_path?.[0] === EXE)
     const direct = rules.findIndex((r) => r.process_path?.[0] === EXE && r.action === 'route')
     expect(rules[dns]).toEqual({ process_path: [EXE], port: [53], action: 'hijack-dns' })
-    expect(dns).toBe(1) // right after the xray loop guard
+    expect(dns).toBe(3) // right after the xray loop guard and the TUN's own subnet
     expect(direct).toBe(dns + 1)
     // system-proxy mode: no TUN, nothing to hijack
     const sys = singbox({ proxyMode: 'system' }, { lan: LAN }).route.rules

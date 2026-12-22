@@ -27,6 +27,9 @@ export { TUN_INTERFACE }
 export const TUN_ADDRESS4 = '172.19.0.1'
 /** the TUN's IPv6 half — left out when IPv6 is off in Windows (GenParams.ipv4Only) */
 export const TUN_PREFIX6 = 'fdfe:dcba:9876::1/126'
+/** the subnets those two addresses span (TUN_SUBNET_RULES) */
+export const TUN_NET4 = '172.19.0.0/30'
+export const TUN_NET6 = 'fdfe:dcba:9876::/126'
 
 export interface SlotParams {
   /** number of slot groups (rules/compile.ts groupsFor) */
@@ -276,6 +279,23 @@ export function lanRules(lan: LanBypass, tun = false): SbRouteRule[] {
   ]
 }
 
+/**
+ * The TUN's own subnet (172.19.0.0/30, fdfe:dcba:9876::/126): nothing lives there
+ * but our DNS on the «gateway» address (.2 / ::2). Everything else sent to it is
+ * rejected — «direct» would loop (0.7.12). For Windows .2 / ::2 is the default
+ * gateway, so programs that ask the router to open a port write to it. sing-box
+ * binds a direct socket to the interface that OWNS the destination address
+ * (AutoDetectInterfaceFunc → ByAddr), here the TUN itself: the packet comes back
+ * as a new session with a new source port, for ever. Seen on a user's PC: ~5000
+ * packets/s in the TUN with ~20/s on the network card, all 1024 UDP sessions
+ * replaced every 3 s, two CPU cores busy — and 500 ms in Discord until reconnect.
+ * Before lanRules: the LAN daemon asks the gateway for ports too, and goes direct.
+ */
+export const TUN_SUBNET_RULES: SbRouteRule[] = [
+  { ip_cidr: [TUN_NET4, TUN_NET6], port: [53], action: 'hijack-dns' },
+  { ip_cidr: [TUN_NET4, TUN_NET6], action: 'reject' }
+]
+
 function inbounds(p: GenParams): SbInbound[] {
   if (p.settings.proxyMode === 'tun') {
     // the node IPs get no TUN route: cipherway-xray.exe's connections to them leave via
@@ -421,11 +441,12 @@ export function generateSingboxConfig(p: GenParams): SbConfig {
       { type: 'direct', tag: TAG_DIRECT }
     ],
     route: {
-      // xray loop guard first, then sniff (protocol/domain detection), hijack
-      // DNS in TUN mode, the routing-mode switch, then the user's rules in
-      // their slots (first match wins).
+      // xray loop guard and the TUN's own subnet first, then sniff (protocol /
+      // domain detection), hijack DNS in TUN mode, the routing-mode switch, then
+      // the user's rules in their slots (first match wins).
       rules: [
         ...loopGuard,
+        ...(tun ? TUN_SUBNET_RULES : []),
         ...(p.lan ? lanRules(p.lan, tun) : []),
         { action: 'sniff' },
         ...(tun ? [{ protocol: ['dns'], action: 'hijack-dns' as const }] : []),
