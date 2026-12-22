@@ -237,27 +237,20 @@ describe('generateSingboxConfig with xray bridges', () => {
   })
 
   // 0.7.13: a dead neighbour in Radmin's fdfd::/64 looped through «direct» for ever
-  it('TUN mode: IPv6 of local networks is never «direct»', () => {
+  it('TUN mode: IPv6 is rejected in every mode — after DNS and LAN, before anything direct', () => {
     const lan = { exePath: 'C:\\app\\cipherway-lan.exe' }
-    const onLink6 = ['fdfd::1ae9:d307/64', '2001:db8:1::5/64']
     for (const routingMode of ['rule', 'global', 'direct'] as const) {
-      for (const extra of [{ onLink6 }, { onLink6, lan }]) {
+      for (const extra of [{}, { lan }, { ipv4Only: true }]) {
         const rules = singbox({ proxyMode: 'tun', routingMode }, extra).route.rules
-        const at = rules.findIndex((r) => r.action === 'reject' && r.ip_cidr)
-        expect(rules[at]).toEqual({
-          ip_cidr: ['fc00::/7', 'fec0::/10', ...onLink6],
-          action: 'reject'
-        })
-        // DNS first (adapters without a DNS ask fec0:0:0:ffff::1), then the guard,
-        // and only then the private ranges go direct
+        const at = rules.findIndex((r) => r.ip_cidr?.includes('::/0'))
+        expect(rules[at]).toEqual({ ip_cidr: ['::/0'], action: 'reject' })
         expect(rules[at - 1]).toEqual({ protocol: ['dns'], action: 'hijack-dns' })
-        expect(at).toBeLessThan(rules.findIndex((r) => r.ip_is_private))
+        // only xray's own traffic and LAN may go direct before it
+        const before = rules.slice(0, at).filter((r) => r.outbound)
+        expect(before).toHaveLength('lan' in extra ? 3 : 1)
       }
     }
-    // no adapters known: the private ranges are guarded anyway
-    const bare = singbox({ proxyMode: 'tun' }).route.rules
-    expect(bare).toContainEqual({ ip_cidr: ['fc00::/7', 'fec0::/10'], action: 'reject' })
-    expect(JSON.stringify(singbox().route.rules)).not.toContain('fec0')
+    expect(JSON.stringify(singbox().route.rules)).not.toContain('::/0')
   })
 
   it('system mode: no process rule for xray (its traffic never enters sing-box)', () => {

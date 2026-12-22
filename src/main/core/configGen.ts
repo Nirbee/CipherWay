@@ -67,8 +67,6 @@ export interface GenParams {
    * would die on «set ipv6 address: Element not found» (system/ipv6.ts, 0.4.6)
    */
   ipv4Only?: boolean
-  /** TUN: IPv6 subnets of this PC's adapters (system/ipv6.ts onLinkIpv6) — local6Rule */
-  onLink6?: string[]
   /** «LAN» is switched on: its bypass rules (lanRules) go into the config */
   lan?: LanBypass
 }
@@ -278,29 +276,22 @@ export function lanRules(lan: LanBypass, tun = false): SbRouteRule[] {
   ]
 }
 
-/** IPv6 ranges that never leave a local network: ULA and the old site-local one */
-export const LOCAL_CIDR6 = ['fc00::/7', 'fec0::/10']
-
 /**
- * TUN: IPv6 of a local network must not go «direct» — it loops (0.7.13).
- * Windows sends a local neighbour's packet straight to its adapter; only when
- * the neighbour does not answer it falls back to ::/0, i.e. to our TUN. sing-box
- * then binds the «direct» socket to the adapter that OWNS the destination's
- * subnet (AutoDetectInterfaceFunc → ByAddr), but with the weak-host send Windows
- * uses for IPv6 the packet takes ::/0 again — back into the TUN as a new session
- * with a new source port, for ever. One packet is enough: seen on a user's PC
- * with Radmin VPN (its fdfd::/64, a game looking for its partner) — thousands of
- * packets/s in the TUN with ~20/s on the network card, all 1024 UDP sessions
- * replaced every few seconds, two CPU cores busy, 500 ms in Discord until the
- * VPN was reconnected. Such a neighbour is unreachable anyway: reject.
+ * TUN: IPv6 goes nowhere (0.7.13). The TUN takes it (::/0) so that nothing
+ * leaks past the VPN, answers DNS (hijack-dns above it) and rejects the rest;
+ * our DNS gives IPv4 only, so sites never use it. lanRules stay before it.
  *
- * `onLink6`: the subnets of this PC's adapters at the start (a dead neighbour in
- * a public /64 loops the same way). After lanRules (the LAN daemon has its own
- * range) and hijack-dns (adapters without a DNS ask fec0:0:0:ffff::1).
+ * Why not «direct»: it can loop. When a local IPv6 neighbour does not answer,
+ * Windows falls back to ::/0, i.e. to our TUN. sing-box binds the «direct» socket
+ * to the adapter that OWNS the destination's subnet (AutoDetectInterfaceFunc →
+ * ByAddr), but with the weak-host send Windows uses for IPv6 the packet takes
+ * ::/0 again — back into the TUN as a new session with a new source port, for
+ * ever. Reproduced with Radmin VPN (its fdfd::/64; games look for a partner
+ * there): 33 packets to a dead neighbour → 3500 packets/s in the TUN, all 1024
+ * UDP sessions taken, two CPU cores busy and ~500 ms in Discord until the VPN
+ * was reconnected.
  */
-export function local6Rule(onLink6: string[] = []): SbRouteRule {
-  return { ip_cidr: [...new Set([...LOCAL_CIDR6, ...onLink6])], action: 'reject' }
-}
+export const NO_IPV6_RULE: SbRouteRule = { ip_cidr: ['::/0'], action: 'reject' }
 
 function inbounds(p: GenParams): SbInbound[] {
   if (p.settings.proxyMode === 'tun') {
@@ -448,15 +439,13 @@ export function generateSingboxConfig(p: GenParams): SbConfig {
     ],
     route: {
       // xray loop guard first, then sniff (protocol/domain detection), hijack
-      // DNS and the local IPv6 guard in TUN mode, the routing-mode switch, then
+      // DNS and drop IPv6 in TUN mode, the routing-mode switch, then
       // the user's rules in their slots (first match wins).
       rules: [
         ...loopGuard,
         ...(p.lan ? lanRules(p.lan, tun) : []),
         { action: 'sniff' },
-        ...(tun
-          ? [{ protocol: ['dns'], action: 'hijack-dns' as const }, local6Rule(p.onLink6)]
-          : []),
+        ...(tun ? [{ protocol: ['dns'], action: 'hijack-dns' as const }, NO_IPV6_RULE] : []),
         ...directRules,
         ...MODE_RULES,
         ...slots.routeRules,
